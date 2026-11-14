@@ -21,6 +21,13 @@ DATA_TRIPS = "trips"
 TRIP_START = "start"
 TRIP_END = "end"
 
+# Starts within this window are clamped instead of dropped: a clock behind
+# real time (VM snapshot rollback, RTC-less boot before NTP sync) makes real
+# segments look future-dated, and the old unconditional drop deleted them —
+# including the current open trip — irreversibly. Beyond the window a start
+# cannot be clock skew and is dropped with an ERROR log (trip-viz-124 R1 #3).
+FUTURE_START_TOLERANCE = timedelta(hours=24)
+
 
 class FutureDayError(ValueError):
     """A day after today was requested (mark_day / undo_day)."""
@@ -108,9 +115,10 @@ def normalize_trips(data: dict, now: datetime) -> bool:
 
     Single defense point for bad values: malformed entries are dropped with a
     warning, at most one open segment survives (the earliest), overlapping
-    segments are merged, future-dated segments are dropped, and future end
-    times are clamped to now. Returns True when storage must be rewritten
-    (the caller persists the self-healed list).
+    segments are merged, starts more than 24h in the future are dropped with
+    an ERROR log, and starts inside that tolerance (clock skew) as well as
+    future end times are clamped to now. Returns True when storage must be
+    rewritten (the caller persists the self-healed list).
     """
     trips = data.get(DATA_TRIPS)
     if not isinstance(trips, list):
@@ -133,18 +141,30 @@ def normalize_trips(data: dict, now: datetime) -> bool:
         start = _parse_datetime(trip[TRIP_START])
         raw_end = trip[TRIP_END]
         end = _parse_datetime(raw_end) if raw_end is not None else None
-        if start > now:
-            # Any start in the future — later today, tomorrow or beyond,
-            # open or closed — is dropped (clock skew or a manual edit): a
-            # start that has not happened yet cannot have produced a real
-            # away day, and clamping a closed segment's end to now would
-            # only leave end < start behind. _parse_entry already rejects
-            # a stored end < start, so no later guard is needed.
-            _LOGGER.warning(
-                "trip_count: dropping segment starting %s, starts after now",
+        if start > now + FUTURE_START_TOLERANCE:
+            # Irreversible, so it logs at ERROR: beyond the tolerance the
+            # start cannot be clock skew (a manual edit or corrupt write).
+            # _parse_entry already rejects a stored end < start, so no
+            # later guard is needed.
+            _LOGGER.error(
+                "trip_count: dropping segment starting %s: starts more than "
+                "%s after now (manual edit?); this cannot be undone",
                 trip[TRIP_START],
+                FUTURE_START_TOLERANCE,
             )
             continue
+        if start > now:
+            # Inside the tolerance the start may be real clock skew: keep
+            # the segment by clamping it to now instead of deleting it. A
+            # closed segment's end is then still after now (end >= start),
+            # so the end clamp below pins it to now and end >= start holds.
+            _LOGGER.warning(
+                "trip_count: segment starting %s is slightly in the future "
+                "(clock skew?); clamping start to now",
+                trip[TRIP_START],
+            )
+            trip[TRIP_START] = now.isoformat()
+            start = now
         if end is not None and end > now:
             _LOGGER.warning("trip_count: clamping trip end %s to now", trip[TRIP_END])
             trip[TRIP_END] = now.isoformat()

@@ -213,13 +213,19 @@ class TripCountCard extends HTMLElement {
   }
 }
 
-customElements.define("trip-count-card", TripCountCard);
-
-// Lovelace window card registration (lets the card appear in the card
-// picker when loaded as a JavaScript Module resource).
-window.customCards = window.customCards || [];
-window.customCards.push({
-  type: "trip-count-card",
-  name: "Trip Count 出差天数统计",
-  description: "出差天数迷你年历热力图（读取 trip_count REST API）",
-});
+// Guard against a second module execution (Lovelace re-imports the
+// resource URL after an upgrade): redefining an element throws
+// NotSupportedError and the import fails, leaving dashboards on the
+// stale old code (R1 #5).
+if (!customElements.get("trip-count-card")) {
+  customElements.define("trip-count-card", TripCountCard);
+  // Lovelace window card registration (lets the card appear in the card
+  // picker when loaded as a JavaScript Module resource); same guard — a
+  // second module copy must not push a duplicate entry either.
+  window.customCards = window.customCards || [];
+  window.customCards.push({
+    type: "trip-count-card",
+    name: "Trip Count 出差天数统计",
+    description: "出差天数迷你年历热力图（读取 trip_count REST API）",
+  });
+}

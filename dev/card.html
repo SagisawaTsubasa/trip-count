@@ -18,7 +18,8 @@
   <trip-count-card id="card-custom"></trip-count-card>
 </div>
 <script type="module">
-  const DAY = 24 * 3600 * 1000;
+  import { createMockHass } from "./mock-trip-api.mjs";
+
   const now = new Date();
   const at = (offsetDays, hour = 0) => {
     const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offsetDays, hour);
@@ -26,7 +27,7 @@
   };
 
   // Same fixture as dev/index.html: 6d + same-day + isolated + 9d + open.
-  let trips = [
+  const trips = [
     { start: at(-60, 10), end: at(-55, 19) },
     { start: at(-30, 8), end: at(-30, 20) },
     { start: at(-40, 0), end: at(-40, 23) },
@@ -34,63 +35,7 @@
     { start: at(-5, 9), end: null },
   ];
 
-  const dayOf = (iso) => {
-    const d = new Date(iso);
-    return new Date(d.getFullYear(), d.getMonth(), d.getDate());
-  };
-
-  function payload() {
-    const segs = trips.map((t) => ({ start: new Date(t.start), end: t.end ? new Date(t.end) : null }));
-    const years = {};
-    const months = {};
-    const perYear = {};
-    for (const s of segs) {
-      const y = s.start.getFullYear();
-      perYear[y] = (perYear[y] || 0) + 1;
-      const end = s.end || now;
-      for (let d = new Date(dayOf(s.start.toISOString())); d <= dayOf(end.toISOString()); d.setDate(d.getDate() + 1)) {
-        const yy = d.getFullYear();
-        years[yy] = (years[yy] || 0) + 1;
-        months[yy] = months[yy] || {};
-        months[yy][d.getMonth() + 1] = (months[yy][d.getMonth() + 1] || 0) + 1;
-      }
-    }
-    let longest = null;
-    for (const s of segs) {
-      const days = Math.round((dayOf((s.end || now).toISOString()) - dayOf(s.start.toISOString())) / DAY) + 1;
-      if (!longest || days > longest.days) {
-        longest = { start: s.start.toISOString(), end: s.end ? s.end.toISOString() : null, days };
-      }
-    }
-    const open = trips.find((t) => t.end === null) || null;
-    const dayN = open ? Math.round((dayOf(now.toISOString()) - dayOf(open.start)) / DAY) + 1 : null;
-    return {
-      ok: true,
-      now: now.toISOString(),
-      trips: [...trips],
-      cleanable: false,
-      cleanable_until: null,
-      years,
-      months,
-      trips_per_year: perYear,
-      trip_count: trips.length,
-      longest,
-      open_trip: open,
-      day_n: dayN,
-    };
-  }
-
-  const json = (data, status = 200) =>
-    new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
-
-  const mockHass = {
-    language: "zh-Hans",
-    async fetchWithAuth(url, opts = {}) {
-      const path = new URL(url, location.href).pathname;
-      if (path === "/api/trip_count/data") return json(payload());
-      return json({ ok: false, error: "mock 未实现: " + path }, 404);
-    },
-  };
+  const mockHass = createMockHass({ trips, now });
 
   await import("../custom_components/trip_count/www/trip-count-card.js");
   const def = document.getElementById("card-default");

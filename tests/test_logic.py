@@ -1,5 +1,6 @@
 """Unit tests for the segment model logic of the trip_count integration."""
 
+import logging
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -317,17 +318,42 @@ def test_normalize_contained_segment_keeps_outer_end():
     assert trips[0][TRIP_END] == dt(2026, 8, 31, 8).isoformat()
 
 
-def test_normalize_drops_future_start_after_clamp():
-    """A same-day future start whose end gets clamped must be dropped.
+def test_normalize_clamps_near_future_start_closed():
+    """A closed segment starting within the tolerance is clamped, kept.
 
-    Nail for R3 #6: clamping the end to now produced end < start; the
-    day was counted once by iter_marked_dates and the segment silently
-    vanished on the next restart's end < start check.
+    Updated nail for R3 #6 / trip-viz-124 R1 #3: the R3 fix clamped the
+    end but dropped any future start; the R1-fix batch replaces the
+    unconditional drop with a tolerance, so a slightly-future start (a
+    clock behind real time, e.g. after a VM snapshot rollback) keeps the
+    segment: start clamped to now, end pinned to now, end >= start never
+    violated (a regression back to the R3 #6 end<start shape stays red).
     """
+    now = dt(2026, 8, 31, 10)
     data = {DATA_TRIPS: [seg(dt(2026, 8, 31, 23), dt(2026, 9, 1, 18))]}
-    assert normalize_trips(data, dt(2026, 8, 31, 10)) is True
+    assert normalize_trips(data, now) is True
+    trips = data[DATA_TRIPS]
+    assert len(trips) == 1
+    assert trips[0][TRIP_START] == now.isoformat()
+    assert trips[0][TRIP_END] == now.isoformat()
+    assert days_by_year(data, now) == {2026: 1}
+
+
+def test_normalize_drops_beyond_tolerance_start_closed(caplog):
+    """A closed start beyond the tolerance is dropped with an ERROR log.
+
+    Nail for trip-viz-124 R1 #3: the drop is irreversible data loss, so
+    it must not downgrade to a warning nobody sees.
+    """
+    now = dt(2026, 8, 31, 10)
+    data = {DATA_TRIPS: [seg(dt(2026, 9, 1, 11), dt(2026, 9, 3, 20))]}
+    with caplog.at_level(logging.ERROR):
+        assert normalize_trips(data, now) is True
     assert data[DATA_TRIPS] == []
-    assert days_by_year(data, dt(2026, 8, 31, 10)) == {}
+    assert days_by_year(data, now) == {}
+    assert any(
+        rec.levelno == logging.ERROR and "dropping segment" in rec.message
+        for rec in caplog.records
+    )
 
 
 def test_undo_day_dst_boundary_uses_configured_zone():
@@ -420,19 +446,39 @@ def test_day_validation_errors_are_typed():
         )
 
 
-def test_normalize_drops_future_start_open_segment():
-    """An OPEN segment starting later today is dropped by normalize.
+def test_normalize_clamps_near_future_start_open_segment():
+    """An OPEN segment starting within the tolerance survives (clamped).
 
-    Nail for R4 #1 (F-508): the legacy guards only covered closed
-    segments, so a future-start open segment survived normalize, counted
-    today as an away day and turned the trip binary sensor on.
+    Updated nail for R4 #1 (F-508) / trip-viz-124 R1 #3: F-508 made the
+    guard cover open segments too, but the unconditional drop deleted
+    the user's CURRENT trip on a skewed clock (binary sensor silently
+    off, no way back). Within the tolerance the open segment is clamped
+    to now and stays open; beyond it the drop stays (nail below).
     """
     now = dt(2026, 8, 31, 10)
     data = {DATA_TRIPS: [seg(dt(2026, 8, 31, 23))]}
     assert normalize_trips(data, now) is True
+    trips = data[DATA_TRIPS]
+    assert len(trips) == 1
+    assert trips[0][TRIP_START] == now.isoformat()
+    assert trips[0][TRIP_END] is None
+    assert open_trip(data) is not None
+    assert days_by_year(data, now) == {2026: 1}
+
+
+def test_normalize_drops_beyond_tolerance_start_open_segment(caplog):
+    """An OPEN start beyond the tolerance is dropped with an ERROR log."""
+    now = dt(2026, 8, 31, 10)
+    data = {DATA_TRIPS: [seg(dt(2026, 9, 1, 12))]}
+    with caplog.at_level(logging.ERROR):
+        assert normalize_trips(data, now) is True
     assert data[DATA_TRIPS] == []
-    assert days_by_year(data, now) == {}
     assert open_trip(data) is None
+    assert days_by_year(data, now) == {}
+    assert any(
+        rec.levelno == logging.ERROR and "dropping segment" in rec.message
+        for rec in caplog.records
+    )
 
 
 def test_undo_day_dst_start_edge_uses_configured_zone():

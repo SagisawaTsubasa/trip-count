@@ -1,0 +1,8 @@
+{
+  "name": "trip-count-tests",
+  "private": true,
+  "description": "Dev/test dependencies for the trip_count integration (jsdom powers the DOM regressions in tests/dom/). Runtime code has no npm dependency.",
+  "devDependencies": {
+    "jsdom": "^26.1.0"
+  }
+}
