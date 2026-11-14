@@ -1,4 +1,22 @@
 {
+  "entity": {
+    "binary_sensor": {
+      "trip_active": { "name": "On a business trip" }
+    },
+    "button": {
+      "back": { "name": "Back" },
+      "depart": { "name": "Depart" }
+    },
+    "sensor": {
+      "longest_trip": { "name": "Longest single trip" },
+      "month_days": { "name": "Away days this month" },
+      "trips": { "name": "Business trips" },
+      "year_days": { "name": "{year} away days" }
+    },
+    "switch": {
+      "cleanable": { "name": "Cleanable" }
+    }
+  },
   "config": {
     "step": {
       "user": {

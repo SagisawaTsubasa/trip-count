@@ -29,7 +29,10 @@ class TripCountConfigFlow(ConfigFlow, domain=DOMAIN):
         if self._async_current_entries():
             return self.async_abort(reason="already_configured")
         if user_input is not None:
-            return self.async_create_entry(title="出差天数统计", data={})
+            # Empty title: the UI shows the integration name for single
+            # entries (core-integration pattern), so the entry title is
+            # not a hard-coded string in one language.
+            return self.async_create_entry(title="", data={})
         return self.async_show_form(step_id="user")
 
     @staticmethod

@@ -45,6 +45,41 @@ from .logic import (
 _LOGGER = logging.getLogger(__name__)
 
 
+class _TripCountStore(Store[Dict[str, Any]]):
+    """Store with an explicit no-migration policy.
+
+    This integration debuted at STORAGE_VERSION 2 and has no migration
+    path. An on-disk major version that differs (older or newer) is
+    refused loudly with a warning instead of being silently replaced by
+    an empty payload; minor-only differences keep the stored data.
+    """
+
+    async def _async_migrate_func(
+        self, old_major_version: int, old_minor_version: int, old_data: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """Refuse major-version mismatches (no-migration policy).
+
+        HA core (2026.1 storage.py) re-raises NotImplementedError when
+        the stored major version differs, so setup fails loudly and the
+        on-disk file is never overwritten by a fresh empty payload.
+        """
+        if old_major_version == self.version:
+            # Same format, only the minor version drifted: keep the data.
+            return old_data
+        _LOGGER.warning(
+            "trip_count: storage version %s.%s does not match the expected "
+            "%s.%s and no migration path exists (this integration started "
+            "at version 2); refusing to load %s. Restore it from a backup "
+            "or edit it manually before restarting.",
+            old_major_version,
+            old_minor_version,
+            self.version,
+            self.minor_version,
+            self.key,
+        )
+        raise NotImplementedError
+
+
 class TripCountData:
     """Runtime data manager for a trip_count config entry."""
 
@@ -53,7 +88,7 @@ class TripCountData:
         self.hass = hass
         self.entry = entry
         self.data: Dict[str, Any] = {}
-        self.store = Store[Dict[str, Any]](
+        self.store = _TripCountStore(
             hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}"
         )
         self.cleanable_reset = DEFAULT_CLEANABLE_RESET
@@ -67,6 +102,9 @@ class TripCountData:
 
     async def async_initialize(self) -> None:
         """Load persisted data, repair bad segments and start listeners."""
+        # A major-version mismatch raises NotImplementedError from
+        # _TripCountStore._async_migrate_func (no-migration policy), so
+        # setup fails loudly before anything can overwrite the file.
         loaded = await self.store.async_load()
         if loaded is None:
             # Missing file, an empty file, or a corrupt file that HA core
@@ -231,6 +269,13 @@ class TripCountData:
                 self._dirty = False
                 try:
                     await self.store.async_save(self.data)
+                except asyncio.CancelledError:
+                    # A cancelled save (shutdown/reload) must restore the
+                    # flag: the change is still unsaved. CancelledError is
+                    # a BaseException subclass, so the branch below cannot
+                    # catch it.
+                    self._dirty = True
+                    raise
                 except Exception:
                     # Keep the dirty flag so the next change retries instead
                     # of silently losing this version.
@@ -367,8 +412,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a config entry (services and hass.data are cleaned by on_unload)."""
     manager = hass.data[DOMAIN][entry.entry_id]
+    # Unload the platforms first: when that fails HA keeps the entry
+    # LOADED (on_unload does not run), and shutting the manager down
+    # beforehand would leave a half-alive entry whose periodic refresh
+    # never runs again until a reload or restart.
+    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        return False
     await manager.async_shutdown()
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    return True
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:

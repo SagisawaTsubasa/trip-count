@@ -1,4 +1,22 @@
 {
+  "entity": {
+    "binary_sensor": {
+      "trip_active": { "name": "出差中" }
+    },
+    "button": {
+      "back": { "name": "回家" },
+      "depart": { "name": "出门" }
+    },
+    "sensor": {
+      "longest_trip": { "name": "最长单次出差" },
+      "month_days": { "name": "本月出差天数" },
+      "trips": { "name": "出差次数" },
+      "year_days": { "name": "{year} 年出差天数" }
+    },
+    "switch": {
+      "cleanable": { "name": "可清扫" }
+    }
+  },
   "config": {
     "step": {
       "user": {

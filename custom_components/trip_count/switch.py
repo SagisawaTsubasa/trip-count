@@ -18,12 +18,12 @@ class TripCountCleanableSwitch(TripCountEntity, SwitchEntity):
     """Switch indicating whether the home is ready to be cleaned."""
 
     _attr_icon = "mdi:broom"
+    _attr_translation_key = "cleanable"
 
     def __init__(self, manager: "TripCountData") -> None:
         """Initialize the switch."""
         super().__init__(manager)
         self._attr_unique_id = f"{manager.entry.entry_id}_cleanable"
-        self._attr_name = "可清扫"
 
     @property
     def is_on(self) -> bool:
