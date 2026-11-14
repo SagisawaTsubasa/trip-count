@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.entity import Entity
 
-from .const import DEVICE_NAME, DOMAIN
+from .const import DOMAIN
 
 if TYPE_CHECKING:
     from . import TripCountData
@@ -20,9 +20,12 @@ class TripCountEntity(Entity):
     def __init__(self, manager: "TripCountData") -> None:
         """Initialize the entity."""
         self._manager = manager
+        # No explicit device name: a primary device without a name takes
+        # the config entry title (device_registry), which is empty here so
+        # the UI falls back to the integration name. The device label thus
+        # follows the user's language instead of a hard-coded string.
         self._attr_device_info = dr.DeviceInfo(
             identifiers={(DOMAIN, manager.entry.entry_id)},
-            name=DEVICE_NAME,
             manufacturer="Trip Count",
             model="Local statistics",
         )

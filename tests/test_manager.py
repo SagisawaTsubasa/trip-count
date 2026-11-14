@@ -6,6 +6,7 @@ it; on minimal local Pythons without HA they are skipped automatically).
 
 import asyncio
 import json
+import logging
 from datetime import date, timedelta
 
 import pytest
@@ -21,6 +22,7 @@ from custom_components.trip_count import (  # noqa: E402
     _async_update_listener,
     _register_services,
     async_setup_entry,
+    async_unload_entry,
 )
 from custom_components.trip_count.const import CONF_CLEANABLE_RESET  # noqa: E402
 from homeassistant.core import HomeAssistant  # noqa: E402
@@ -101,6 +103,75 @@ def test_initialize_pairs_timer_with_entry_unload(tmp_path):
     asyncio.run(scenario())
 
 
+def test_initialize_rejects_older_storage_version(tmp_path, caplog):
+    """An on-disk v1 payload fails setup loudly and is never overwritten.
+
+    Nail for R3 #1: this integration started at STORAGE_VERSION 2 with
+    no migration path. HA core re-raises NotImplementedError from the
+    migrate hook on a major mismatch (2026.1 storage.py), so the legacy
+    file must survive on disk instead of being replaced by an empty v2.
+    The warning (not a silent bare raise) points the user at the file.
+    """
+
+    async def scenario():
+        hass = make_hass(tmp_path)
+        store_path = tmp_path / STORAGE_DIR / "trip_count.stub"
+        store_path.write_text(
+            json.dumps(
+                {
+                    "key": "trip_count.stub",
+                    "version": 1,
+                    "minor_version": 1,
+                    "data": {
+                        "trips": [{"start": "2026-08-25T08:00:00+08:00", "end": None}],
+                        "cleanable": False,
+                        "cleanable_until": None,
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        manager = TripCountData(hass, StubEntry())
+        with pytest.raises(NotImplementedError), caplog.at_level(logging.WARNING):
+            await manager.async_initialize()
+        assert "no migration path" in caplog.text
+        # The refused v1 payload must still be on disk verbatim.
+        assert json.loads(store_path.read_text(encoding="utf-8"))["version"] == 1
+
+    asyncio.run(scenario())
+
+
+def test_persist_cancellation_keeps_dirty(tmp_path):
+    """A cancelled save must restore the dirty flag.
+
+    Nail for R3 #2: CancelledError is a BaseException subclass and used
+    to slip past the except-Exception branch, silently dropping the
+    unsaved change on a shutdown or reload cancel.
+    """
+
+    async def scenario():
+        hass = make_hass(tmp_path)
+        manager = TripCountData(hass, StubEntry())
+        manager.data = {"trips": [], "cleanable": False, "cleanable_until": None}
+        manager._dirty = True
+        in_save = asyncio.Event()
+
+        async def parked_save(data):
+            """Match Store.async_save(data); park until cancelled."""
+            in_save.set()
+            await asyncio.Event().wait()
+
+        manager.store.async_save = parked_save
+        task = asyncio.get_running_loop().create_task(manager._persist())
+        await in_save.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert manager._dirty is True
+
+    asyncio.run(scenario())
+
+
 def test_persist_failure_keeps_dirty_and_retries(tmp_path):
     """A failed save keeps the dirty flag so the next change retries."""
 
@@ -176,7 +247,8 @@ def test_persist_concurrent_change_not_lost(tmp_path):
 
     Regression nail for the lost-write window: clearing the dirty flag
     only after the save let a concurrent caller queued on the lock see a
-    clean flag and return without ever writing its change.
+    clean flag and return without ever writing its change. Also nails
+    the serialisation itself: saves never overlap (max_active == 1).
     """
 
     async def scenario():
@@ -187,13 +259,19 @@ def test_persist_concurrent_change_not_lost(tmp_path):
         saved = []
         in_save = asyncio.Event()
         release = asyncio.Event()
+        active = 0
+        max_active = 0
 
         async def slow_save(data):
             """Match Store.async_save(data); snapshot at entry, then park."""
+            nonlocal active, max_active
+            active += 1
+            max_active = max(max_active, active)
             snapshot = json.loads(json.dumps(data))
             in_save.set()
             await release.wait()
             saved.append(snapshot)
+            active -= 1
 
         manager.store.async_save = slow_save
         first = asyncio.get_running_loop().create_task(manager._persist())
@@ -209,6 +287,11 @@ def test_persist_concurrent_change_not_lost(tmp_path):
         await second
         assert manager._dirty is False
         assert any(snapshot["trips"] for snapshot in saved)
+        # Lock nail (R3 #3): without _persist_lock the queued caller
+        # enters slow_save while the first is parked and max_active
+        # becomes 2; with the lock the holder flushes both changes and
+        # saves never overlap.
+        assert max_active == 1
 
     asyncio.run(scenario())
 
@@ -248,6 +331,80 @@ def test_setup_registers_update_listener_and_applies_options(tmp_path):
         manager = TripCountData(hass, entry)
         await manager.async_initialize()
         assert manager.cleanable_reset is False
+
+    asyncio.run(scenario())
+
+
+def test_shutdown_flushes_pending_data_and_cancels_timer(tmp_path):
+    """async_shutdown cancels the interval timer and flushes dirty data.
+
+    Nail for R3 #4: shutdown has two load-bearing side effects beyond
+    being called at all — the timer must stop and pending changes must
+    reach the store before the manager goes away.
+    """
+
+    async def scenario():
+        hass = make_hass(tmp_path)
+        manager = TripCountData(hass, StubEntry())
+        manager.data = {
+            "trips": [{"start": "2026-08-25T08:00:00+08:00", "end": None}],
+            "cleanable": False,
+            "cleanable_until": None,
+        }
+        manager._dirty = True
+        unsub_calls = []
+
+        def spy_unsub():
+            unsub_calls.append(1)
+
+        manager._unsub_interval = spy_unsub
+        saved = []
+
+        async def fake_save(data):
+            """Match Store.async_save(data)."""
+            saved.append(json.loads(json.dumps(data)))
+
+        manager.store.async_save = fake_save
+        await manager.async_shutdown()
+        assert unsub_calls == [1]
+        assert manager._unsub_interval is None
+        assert manager._dirty is False
+        assert any(snapshot["trips"] for snapshot in saved)
+
+    asyncio.run(scenario())
+
+
+def test_unload_platforms_before_shutdown(tmp_path):
+    """A failed platform unload must not kill the manager timer.
+
+    Nail for R3 #9: HA keeps the entry LOADED when async_unload_platforms
+    returns False, so shutting the manager down first would leave a
+    half-alive entry (timer dead, no periodic refresh) until a reload.
+    """
+
+    async def scenario():
+        hass = make_hass(tmp_path)
+        entry = StubEntry()
+        manager = TripCountData(hass, StubEntry())
+        hass.data[DOMAIN] = {entry.entry_id: manager}
+        shutdown_calls = []
+
+        async def spy_shutdown():
+            shutdown_calls.append(1)
+
+        manager.async_shutdown = spy_shutdown
+        results = [False, True]
+
+        class FlakyConfigEntries:
+            async def async_unload_platforms(self, config_entry, platforms):
+                """Match ConfigEntries.async_unload_platforms(...)."""
+                return results.pop(0)
+
+        hass.config_entries = FlakyConfigEntries()
+        assert await async_unload_entry(hass, entry) is False
+        assert shutdown_calls == []
+        assert await async_unload_entry(hass, entry) is True
+        assert shutdown_calls == [1]
 
     asyncio.run(scenario())
 

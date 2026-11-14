@@ -142,6 +142,16 @@ def normalize_trips(data: dict, now: datetime) -> bool:
             _LOGGER.warning("trip_count: clamping trip end %s to now", trip[TRIP_END])
             trip[TRIP_END] = now.isoformat()
             end = now
+        if end is not None and end < start:
+            # A same-day future start (clock skew or a manual edit)
+            # survives the date check above, but clamping its end to now
+            # would leave end < start. Drop it: a start that has not
+            # happened yet cannot have produced a real away day.
+            _LOGGER.warning(
+                "trip_count: dropping segment starting %s, starts after now",
+                trip[TRIP_START],
+            )
+            continue
         if not merged:
             merged.append(trip)
             continue
@@ -339,7 +349,12 @@ def mark_day(data: dict, day: date, now: datetime) -> bool:
             days=1
         ):
             prev = trip
-        if _start_date(trip) == day + timedelta(days=1):
+        # Pick the earliest start among the day+1 segments: pulling a later
+        # same-day start back to day 00:00 would swallow an earlier
+        # same-day segment and shift the trip count across a restart.
+        if _start_date(trip) == day + timedelta(days=1) and (
+            nxt is None or _start_key(trip) < _start_key(nxt)
+        ):
             nxt = trip
     if prev is not None and nxt is not None:
         prev[TRIP_END] = nxt[TRIP_END]
@@ -359,7 +374,9 @@ def undo_day(data: dict, day: date, now: datetime) -> bool:
 
     Days inside the currently open trip are refused (press back first).
     Returns True when storage changed, False when the day was not covered by
-    any closed segment.
+    any closed segment. Day bounds are built in the timezone of ``now``
+    (the configured HA zone), never from the fixed offset stored inside
+    a segment: around a DST transition those two disagree.
     """
     if day > now.date():
         raise FutureDayError("cannot undo a day in the future")
@@ -378,20 +395,20 @@ def undo_day(data: dict, day: date, now: datetime) -> bool:
         if start.date() == end.date():
             trips.remove(trip)
         elif start.date() == day:
-            trip[TRIP_START] = _day_bounds(day + timedelta(days=1), start.tzinfo)[
+            trip[TRIP_START] = _day_bounds(day + timedelta(days=1), now.tzinfo)[
                 0
             ].isoformat()
         elif end.date() == day:
-            trip[TRIP_END] = _day_bounds(day - timedelta(days=1), end.tzinfo)[
+            trip[TRIP_END] = _day_bounds(day - timedelta(days=1), now.tzinfo)[
                 1
             ].isoformat()
         else:
-            trip[TRIP_END] = _day_bounds(day - timedelta(days=1), end.tzinfo)[
+            trip[TRIP_END] = _day_bounds(day - timedelta(days=1), now.tzinfo)[
                 1
             ].isoformat()
             trips.append(
                 {
-                    TRIP_START: _day_bounds(day + timedelta(days=1), start.tzinfo)[
+                    TRIP_START: _day_bounds(day + timedelta(days=1), now.tzinfo)[
                         0
                     ].isoformat(),
                     TRIP_END: end.isoformat(),

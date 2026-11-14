@@ -18,9 +18,9 @@ jobs:
       - name: Install dependencies
         run: pip install ruff pytest homeassistant
       - name: Lint
-        run: ruff check custom_components tests
+        run: ruff check custom_components tests scripts
       - name: Format check
-        run: ruff format --check custom_components tests
+        run: ruff format --check custom_components tests scripts
       - name: Test
         run: pytest tests
       - name: Check translation key parity

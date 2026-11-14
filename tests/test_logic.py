@@ -23,6 +23,7 @@ from logic import (
     trips_per_year,
     undo_day,
 )
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 TZ = timezone(timedelta(hours=8))
 
@@ -314,6 +315,70 @@ def test_normalize_contained_segment_keeps_outer_end():
     trips = data[DATA_TRIPS]
     assert len(trips) == 1
     assert trips[0][TRIP_END] == dt(2026, 8, 31, 8).isoformat()
+
+
+def test_normalize_drops_future_start_after_clamp():
+    """A same-day future start whose end gets clamped must be dropped.
+
+    Nail for R3 #6: clamping the end to now produced end < start; the
+    day was counted once by iter_marked_dates and the segment silently
+    vanished on the next restart's end < start check.
+    """
+    data = {DATA_TRIPS: [seg(dt(2026, 8, 31, 23), dt(2026, 9, 1, 18))]}
+    assert normalize_trips(data, dt(2026, 8, 31, 10)) is True
+    assert data[DATA_TRIPS] == []
+    assert days_by_year(data, dt(2026, 8, 31, 10)) == {}
+
+
+def test_undo_day_dst_boundary_uses_configured_zone():
+    """undo_day day bounds follow the configured zone, not stored offsets.
+
+    Nail for R3 #7: across the America/New_York 2026-11-01 fall-back a
+    split start written with the pre-transition fixed offset covers the
+    undone day again in local wall-clock time.
+    """
+    try:
+        ny = ZoneInfo("America/New_York")
+    except ZoneInfoNotFoundError:
+        pytest.skip("tz database not available")
+    now = datetime(2026, 11, 4, 12, 0, tzinfo=ny)
+    data = {
+        DATA_TRIPS: [
+            {
+                TRIP_START: "2026-10-30T09:00:00-04:00",
+                TRIP_END: "2026-11-03T18:00:00-05:00",
+            }
+        ]
+    }
+    assert undo_day(data, date(2026, 11, 2), now) is True
+    # No remaining segment may intersect NY-local 11-02 [00:00, 24:00).
+    day_start = datetime(2026, 11, 2, 0, 0, tzinfo=ny)
+    day_end = datetime(2026, 11, 3, 0, 0, tzinfo=ny)
+    for trip in data[DATA_TRIPS]:
+        seg_start = datetime.fromisoformat(trip[TRIP_START])
+        seg_end = datetime.fromisoformat(trip[TRIP_END])
+        assert seg_start >= day_end or seg_end <= day_start, trip
+
+
+def test_mark_day_pullback_keeps_same_day_segments_disjoint():
+    """Marking the day before two same-day segments pulls back the earliest.
+
+    Nail for R3 #8: pulling back the latest start instead swallowed the
+    earlier same-day segment; the next restart merged the overlap and
+    the trip count drifted from 2 to 1.
+    """
+    now = dt(2026, 8, 26, 23)
+    data = {
+        DATA_TRIPS: [
+            seg(dt(2026, 8, 26, 8), dt(2026, 8, 26, 12)),
+            seg(dt(2026, 8, 26, 15), dt(2026, 8, 26, 18)),
+        ]
+    }
+    assert mark_day(data, date(2026, 8, 25), now) is True
+    # The pulled-back segment must stay disjoint from the other one, so
+    # a restart cannot merge them and shift the trip count.
+    assert normalize_trips(data, now) is False
+    assert trip_count(data) == 2
 
 
 def test_mark_day_today_end_never_future():

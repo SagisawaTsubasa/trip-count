@@ -9,7 +9,6 @@ CONF_CLEANABLE_RESET = "cleanable_reset"
 DATA_CLEANABLE = "cleanable"
 DATA_CLEANABLE_UNTIL = "cleanable_until"
 DEFAULT_CLEANABLE_RESET = True
-DEVICE_NAME = "出差天数统计"
 DOMAIN = "trip_count"
 PLATFORMS = ("binary_sensor", "button", "sensor", "switch")
 SERVICE_ATTR_DATE = "date"

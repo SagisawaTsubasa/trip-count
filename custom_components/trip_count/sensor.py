@@ -32,13 +32,15 @@ class TripCountYearSensor(TripCountEntity, SensorEntity):
     _attr_icon = "mdi:calendar-month-outline"
     _attr_native_unit_of_measurement = "d"
     _attr_state_class = SensorStateClass.TOTAL
+    _attr_translation_key = "year_days"
 
     def __init__(self, manager: "TripCountData", year: int) -> None:
         """Initialize the year day counter."""
         super().__init__(manager)
         self._year = year
         self._attr_unique_id = f"{manager.entry.entry_id}_days_{year}"
-        self._attr_name = f"{year} 年出差天数"
+        # Fills the {year} placeholder of the translated entity name.
+        self._attr_translation_placeholders = {"year": str(year)}
 
     @property
     def native_value(self) -> StateType:
@@ -57,12 +59,12 @@ class TripCountMonthSensor(TripCountEntity, SensorEntity):
     _attr_icon = "mdi:calendar-today-outline"
     _attr_native_unit_of_measurement = "d"
     _attr_state_class = SensorStateClass.TOTAL
+    _attr_translation_key = "month_days"
 
     def __init__(self, manager: "TripCountData") -> None:
         """Initialize the month day counter."""
         super().__init__(manager)
         self._attr_unique_id = f"{manager.entry.entry_id}_days_month"
-        self._attr_name = "本月出差天数"
 
     @property
     def native_value(self) -> StateType:
@@ -89,12 +91,12 @@ class TripCountTripsSensor(TripCountEntity, SensorEntity):
     _attr_icon = "mdi:bag-suitcase-outline"
     _attr_native_unit_of_measurement = "次"
     _attr_state_class = SensorStateClass.TOTAL
+    _attr_translation_key = "trips"
 
     def __init__(self, manager: "TripCountData") -> None:
         """Initialize the trip counter."""
         super().__init__(manager)
         self._attr_unique_id = f"{manager.entry.entry_id}_trips"
-        self._attr_name = "出差次数"
 
     @property
     def native_value(self) -> StateType:
@@ -113,12 +115,12 @@ class TripCountLongestSensor(TripCountEntity, SensorEntity):
     _attr_icon = "mdi:calendar-expand-horizontal"
     _attr_native_unit_of_measurement = "d"
     _attr_state_class = SensorStateClass.TOTAL
+    _attr_translation_key = "longest_trip"
 
     def __init__(self, manager: "TripCountData") -> None:
         """Initialize the longest trip sensor."""
         super().__init__(manager)
         self._attr_unique_id = f"{manager.entry.entry_id}_longest"
-        self._attr_name = "最长单次出差"
 
     @property
     def native_value(self) -> StateType:

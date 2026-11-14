@@ -24,12 +24,12 @@ class TripCountTripBinarySensor(TripCountEntity, BinarySensorEntity):
 
     _attr_device_class = BinarySensorDeviceClass.PRESENCE
     _attr_icon = "mdi:home-export-outline"
+    _attr_translation_key = "trip_active"
 
     def __init__(self, manager: "TripCountData") -> None:
         """Initialize the trip binary sensor."""
         super().__init__(manager)
         self._attr_unique_id = f"{manager.entry.entry_id}_trip_active"
-        self._attr_name = "出差中"
 
     @property
     def is_on(self) -> bool:

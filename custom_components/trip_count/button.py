@@ -18,12 +18,12 @@ class TripCountDepartButton(TripCountEntity, ButtonEntity):
     """Button that opens a trip segment when the user leaves home."""
 
     _attr_icon = "mdi:home-export-outline"
+    _attr_translation_key = "depart"
 
     def __init__(self, manager: "TripCountData") -> None:
         """Initialize the depart button."""
         super().__init__(manager)
         self._attr_unique_id = f"{manager.entry.entry_id}_depart"
-        self._attr_name = "出门"
 
     async def async_press(self) -> None:
         """Handle the button press."""
@@ -34,12 +34,12 @@ class TripCountBackButton(TripCountEntity, ButtonEntity):
     """Button that closes the open trip segment when the user returns home."""
 
     _attr_icon = "mdi:home-import-outline"
+    _attr_translation_key = "back"
 
     def __init__(self, manager: "TripCountData") -> None:
         """Initialize the back button."""
         super().__init__(manager)
         self._attr_unique_id = f"{manager.entry.entry_id}_back"
-        self._attr_name = "回家"
 
     async def async_press(self) -> None:
         """Handle the button press."""
