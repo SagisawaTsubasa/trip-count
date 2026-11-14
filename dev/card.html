@@ -1,0 +1,104 @@
+<!doctype html>
+<!-- Offline dev harness for the trip_count Lovelace card
+     (same stub-hass pattern as dev/index.html; loads the card from the
+     integration www/ directory through the dev server path mapping). -->
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<title>Trip Count card — dev harness</title>
+<style>
+  body { margin: 0; padding: 16px; background: #111; }
+  .row { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
+  trip-count-card { width: 420px; display: inline-block; }
+</style>
+</head>
+<body>
+<div class="row">
+  <trip-count-card id="card-default"></trip-count-card>
+  <trip-count-card id="card-custom"></trip-count-card>
+</div>
+<script type="module">
+  const DAY = 24 * 3600 * 1000;
+  const now = new Date();
+  const at = (offsetDays, hour = 0) => {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offsetDays, hour);
+    return d.toISOString();
+  };
+
+  // Same fixture as dev/index.html: 6d + same-day + isolated + 9d + open.
+  let trips = [
+    { start: at(-60, 10), end: at(-55, 19) },
+    { start: at(-30, 8), end: at(-30, 20) },
+    { start: at(-40, 0), end: at(-40, 23) },
+    { start: at(-20, 7), end: at(-12, 21) },
+    { start: at(-5, 9), end: null },
+  ];
+
+  const dayOf = (iso) => {
+    const d = new Date(iso);
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  };
+
+  function payload() {
+    const segs = trips.map((t) => ({ start: new Date(t.start), end: t.end ? new Date(t.end) : null }));
+    const years = {};
+    const months = {};
+    const perYear = {};
+    for (const s of segs) {
+      const y = s.start.getFullYear();
+      perYear[y] = (perYear[y] || 0) + 1;
+      const end = s.end || now;
+      for (let d = new Date(dayOf(s.start.toISOString())); d <= dayOf(end.toISOString()); d.setDate(d.getDate() + 1)) {
+        const yy = d.getFullYear();
+        years[yy] = (years[yy] || 0) + 1;
+        months[yy] = months[yy] || {};
+        months[yy][d.getMonth() + 1] = (months[yy][d.getMonth() + 1] || 0) + 1;
+      }
+    }
+    let longest = null;
+    for (const s of segs) {
+      const days = Math.round((dayOf((s.end || now).toISOString()) - dayOf(s.start.toISOString())) / DAY) + 1;
+      if (!longest || days > longest.days) {
+        longest = { start: s.start.toISOString(), end: s.end ? s.end.toISOString() : null, days };
+      }
+    }
+    const open = trips.find((t) => t.end === null) || null;
+    const dayN = open ? Math.round((dayOf(now.toISOString()) - dayOf(open.start)) / DAY) + 1 : null;
+    return {
+      ok: true,
+      now: now.toISOString(),
+      trips: [...trips],
+      cleanable: false,
+      cleanable_until: null,
+      years,
+      months,
+      trips_per_year: perYear,
+      trip_count: trips.length,
+      longest,
+      open_trip: open,
+      day_n: dayN,
+    };
+  }
+
+  const json = (data, status = 200) =>
+    new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
+
+  const mockHass = {
+    language: "zh-Hans",
+    async fetchWithAuth(url, opts = {}) {
+      const path = new URL(url, location.href).pathname;
+      if (path === "/api/trip_count/data") return json(payload());
+      return json({ ok: false, error: "mock 未实现: " + path }, 404);
+    },
+  };
+
+  await import("../custom_components/trip_count/www/trip-count-card.js");
+  const def = document.getElementById("card-default");
+  def.setConfig({ type: "custom:trip-count-card" });
+  def.hass = mockHass;
+  const custom = document.getElementById("card-custom");
+  custom.setConfig({ type: "custom:trip-count-card", title: "2026 出差", year: now.getFullYear() });
+  custom.hass = mockHass;
+</script>
+</body>
+</html>
