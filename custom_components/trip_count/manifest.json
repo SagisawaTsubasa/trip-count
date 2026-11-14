@@ -1,0 +1,12 @@
+{
+  "domain": "trip_count",
+  "name": "Trip Count 出差天数统计",
+  "codeowners": ["@your-github-username"],
+  "config_flow": true,
+  "documentation": "https://github.com/your-github-username/trip_count",
+  "iot_class": "local_polling",
+  "integration_type": "service",
+  "issue_tracker": "https://github.com/your-github-username/trip_count/issues",
+  "requirements": [],
+  "version": "0.1.0"
+}
