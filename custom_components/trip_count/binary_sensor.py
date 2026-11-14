@@ -1,6 +1,6 @@
 """Binary sensor for the trip_count integration."""
 
-from typing import TYPE_CHECKING, Any, Dict
+from typing import TYPE_CHECKING, Any
 
 import homeassistant.util.dt as dt_util
 from homeassistant.components.binary_sensor import (
@@ -37,7 +37,7 @@ class TripCountTripBinarySensor(TripCountEntity, BinarySensorEntity):
         return open_trip(self._manager.data) is not None
 
     @property
-    def extra_state_attributes(self) -> Dict[str, Any]:
+    def extra_state_attributes(self) -> dict[str, Any]:
         """Return additional state attributes."""
         trip = open_trip(self._manager.data)
         return {

@@ -9,18 +9,20 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.11", "3.13"]
+        python-version: ["3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install dependencies
-        run: pip install ruff pytest homeassistant
+        # Pin to what the VM gate verifies (HA 2026.1.x needs >=3.13, so a
+        # 3.11 leg could never install the target HA and tested nothing).
+        run: pip install ruff==0.16.9 pytest homeassistant==2026.1.*
       - name: Lint
-        run: ruff check custom_components tests scripts
+        run: ruff check custom_components tests scripts dev
       - name: Format check
-        run: ruff format --check custom_components tests scripts
+        run: ruff format --check custom_components tests scripts dev
       - name: Test
         run: pytest tests
       - name: Check translation key parity

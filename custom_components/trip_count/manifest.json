@@ -1,12 +1,12 @@
 {
   "domain": "trip_count",
   "name": "Trip Count 出差天数统计",
-  "codeowners": ["@your-github-username"],
+  "codeowners": ["@SagisawaTsubasa"],
   "config_flow": true,
-  "documentation": "https://github.com/your-github-username/trip_count",
+  "documentation": "https://github.com/SagisawaTsubasa/trip-count",
   "iot_class": "local_polling",
   "integration_type": "service",
-  "issue_tracker": "https://github.com/your-github-username/trip_count/issues",
+  "issue_tracker": "https://github.com/SagisawaTsubasa/trip-count/issues",
   "requirements": [],
   "version": "0.2.0"
 }

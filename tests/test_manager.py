@@ -450,3 +450,185 @@ def test_setup_retry_after_forward_failure_stops_stale_manager(tmp_path):
         assert not hass.services.has_service(DOMAIN, SERVICE_DEPART)
 
     asyncio.run(scenario())
+
+
+def test_platform_modules_import_and_translation_keys_exist():
+    """Every platform module imports against real HA; keys match the JSONs.
+
+    Nail for R4 #2 (F-509): no test ever imported the platform modules,
+    so a broken import symbol or an entity key dropped from strings and
+    both translations kept the whole suite green.
+    """
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from custom_components.trip_count import (
+        binary_sensor as bs_mod,
+    )
+    from custom_components.trip_count import (
+        button as btn_mod,
+    )
+    from custom_components.trip_count import (
+        config_flow as cfg_mod,
+    )
+    from custom_components.trip_count import (
+        entity as ent_mod,
+    )
+    from custom_components.trip_count import (
+        sensor as sensor_mod,
+    )
+    from custom_components.trip_count import (
+        switch as switch_mod,
+    )
+
+    pkg_dir = Path(__file__).resolve().parents[1] / "custom_components" / "trip_count"
+    trees = {
+        name: json.loads((pkg_dir / rel).read_text(encoding="utf-8"))
+        for name, rel in (
+            ("strings", "strings.json"),
+            ("en", "translations/en.json"),
+            ("zh-Hans", "translations/zh-Hans.json"),
+        )
+    }
+    fake_manager = SimpleNamespace(entry=StubEntry())
+    entities = [
+        ("sensor", sensor_mod.TripCountYearSensor(fake_manager, 2026)),
+        ("sensor", sensor_mod.TripCountMonthSensor(fake_manager)),
+        ("sensor", sensor_mod.TripCountTripsSensor(fake_manager)),
+        ("sensor", sensor_mod.TripCountLongestSensor(fake_manager)),
+        ("binary_sensor", bs_mod.TripCountTripBinarySensor(fake_manager)),
+        ("button", btn_mod.TripCountDepartButton(fake_manager)),
+        ("button", btn_mod.TripCountBackButton(fake_manager)),
+        ("switch", switch_mod.TripCountCleanableSwitch(fake_manager)),
+    ]
+    for name, tree in trees.items():
+        for platform, entity in entities:
+            # HA's CachedProperties metaclass moves the class-body
+            # ``_attr_translation_key`` string to ``__attr_translation_key``
+            # and installs a property in its place, so the value is only
+            # reachable per instance through the public translation_key
+            # (the same surface HA itself uses to render entity names).
+            assert entity.translation_key in tree["entity"][platform], (
+                name,
+                type(entity).__name__,
+            )
+    # config_flow and the shared entity base import against real HA too.
+    assert cfg_mod.TripCountConfigFlow is not None
+    assert ent_mod.TripCountEntity is not None
+
+
+def test_check_cleanable_auto_resets_after_expiry(tmp_path):
+    """The cleanable switch auto resets once cleanable_until has passed.
+
+    Nail for R4 #4 (F-511): _check_cleanable had zero coverage, so the
+    48h auto reset could be deleted silently.
+    """
+
+    async def scenario():
+        hass = make_hass(tmp_path)
+        manager = TripCountData(hass, StubEntry())
+        await manager.async_initialize()
+        manager._set_cleanable_value(True)
+        # Not expired yet: now is inside the 48h window.
+        assert manager._check_cleanable(dt_util.now()) is False
+        assert manager.data["cleanable"] is True
+        manager.data["cleanable_until"] = (
+            dt_util.now() - timedelta(hours=1)
+        ).isoformat()
+        assert manager._check_cleanable(dt_util.now()) is True
+        assert manager.data["cleanable"] is False
+        assert manager.data["cleanable_until"] is None
+
+    asyncio.run(scenario())
+
+
+def test_check_cleanable_option_off_never_resets(tmp_path):
+    """cleanable_reset=False disables the auto reset entirely."""
+
+    async def scenario():
+        hass = make_hass(tmp_path)
+        manager = TripCountData(hass, StubEntry())
+        await manager.async_initialize()
+        manager.cleanable_reset = False
+        manager._set_cleanable_value(True)
+        manager.data["cleanable_until"] = (
+            dt_util.now() - timedelta(hours=1)
+        ).isoformat()
+        assert manager._check_cleanable(dt_util.now()) is False
+        assert manager.data["cleanable"] is True
+
+    asyncio.run(scenario())
+
+
+def test_check_cleanable_unparseable_until_warns_no_reset(tmp_path, caplog):
+    """An unparseable cleanable_until warns and never resets (loud, no
+    silent fallthrough that would strand the switch ON forever)."""
+
+    async def scenario():
+        hass = make_hass(tmp_path)
+        manager = TripCountData(hass, StubEntry())
+        await manager.async_initialize()
+        manager._set_cleanable_value(True)
+        manager.data["cleanable_until"] = "not-a-date"
+        with caplog.at_level(logging.WARNING):
+            assert manager._check_cleanable(dt_util.now()) is False
+        assert "unparseable cleanable_until" in caplog.text
+        assert manager.data["cleanable"] is True
+
+    asyncio.run(scenario())
+
+
+def test_depart_resets_cleanable_switch(tmp_path):
+    """Starting a trip resets the cleanable switch and its expiry."""
+
+    async def scenario():
+        hass = make_hass(tmp_path)
+        manager = TripCountData(hass, StubEntry())
+        await manager.async_initialize()
+        manager._set_cleanable_value(True)
+        await manager.async_depart()
+        assert manager.data["cleanable"] is False
+        assert manager.data["cleanable_until"] is None
+        assert len(manager.data["trips"]) == 1
+        assert manager.data["trips"][0]["end"] is None
+
+    asyncio.run(scenario())
+
+
+def test_maybe_add_year_sensors_adds_each_year_once(tmp_path):
+    """New years are added exactly once, not on every periodic tick."""
+
+    async def scenario():
+        hass = make_hass(tmp_path)
+        manager = TripCountData(hass, StubEntry())
+        await manager.async_initialize()
+        manager.data["trips"] = [
+            {"start": "2024-06-01T08:00:00+00:00", "end": "2024-06-03T18:00:00+00:00"}
+        ]
+        added = []
+        manager.set_sensor_add(added.extend)
+        manager._maybe_add_year_sensors()
+        assert sorted(added) == [2024, dt_util.now().year]
+        added.clear()
+        manager._maybe_add_year_sensors()
+        assert added == []
+
+    asyncio.run(scenario())
+
+
+def test_remove_entry_deletes_store_file(tmp_path):
+    """async_remove_entry removes the .storage file (no orphan left)."""
+
+    async def scenario():
+        from custom_components.trip_count import async_remove_entry
+
+        hass = make_hass(tmp_path)
+        entry = StubEntry()
+        manager = TripCountData(hass, entry)
+        await manager.async_initialize()
+        store_path = tmp_path / STORAGE_DIR / "trip_count.stub"
+        assert store_path.exists()
+        await async_remove_entry(hass, entry)
+        assert not store_path.exists()
+
+    asyncio.run(scenario())

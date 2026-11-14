@@ -1,6 +1,6 @@
 """Config flow for the trip_count integration."""
 
-from typing import Any, Dict, Optional
+from typing import Any
 
 import voluptuous as vol
 
@@ -23,7 +23,7 @@ class TripCountConfigFlow(ConfigFlow, domain=DOMAIN):
     MINOR_VERSION = 1
 
     async def async_step_user(
-        self, user_input: Optional[Dict[str, Any]] = None
+        self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Handle the initial step."""
         if self._async_current_entries():
@@ -46,7 +46,7 @@ class TripCountOptionsFlow(OptionsFlow):
     """Handle options for trip_count."""
 
     async def async_step_init(
-        self, user_input: Optional[Dict[str, Any]] = None
+        self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Update the cleanable switch auto-reset option."""
         if user_input is not None:
