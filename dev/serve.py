@@ -33,7 +33,13 @@ def main():
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8766
     handler = functools.partial(Handler, directory=REPO_ROOT)
     with http.server.ThreadingHTTPServer(("127.0.0.1", port), handler) as srv:
-        print(f"serving {REPO_ROOT} on http://127.0.0.1:{port}/dev/index.html")
+        bound = srv.server_address[1]
+        # flush=True: the DOM tests parse this line to learn the bound
+        # port when serve.py is called with "0".
+        print(
+            f"serving {REPO_ROOT} on http://127.0.0.1:{bound}/dev/index.html",
+            flush=True,
+        )
         srv.serve_forever()
 
 

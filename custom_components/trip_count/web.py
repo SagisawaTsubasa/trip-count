@@ -22,12 +22,10 @@ import homeassistant.util.dt as dt_util
 from homeassistant.components.http import (
     HomeAssistantView,
     StaticPathConfig,
-    require_admin,
 )
 from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.exceptions import ServiceValidationError
-from homeassistant.loader import async_get_loaded_integration
 
 from .const import (
     DATA_CLEANABLE,
@@ -105,13 +103,19 @@ def _data_payload(manager: Any) -> dict[str, Any]:
 
 
 class DataView(HomeAssistantView):
-    """GET /api/trip_count/data — segments + derived statistics."""
+    """GET /api/trip_count/data — segments + derived statistics.
+
+    Login-only (requires_auth), deliberately the same permission as the
+    service layer: depart/back/mark_day/undo_day carry no admin gate, so
+    an admin lock here only broke non-admin dashboards (family tablets)
+    without adding secrecy — the same data is visible through the
+    entities anyway (trip-viz-124 R1 #1).
+    """
 
     url = f"{API_BASE}/data"
     name = f"api:{DOMAIN}:data"
     requires_auth = True
 
-    @require_admin
     async def get(self, request: web.Request) -> web.Response:
         """Serve the full read payload for panel and card."""
         hass = request.app["hass"]
@@ -122,7 +126,12 @@ class DataView(HomeAssistantView):
 
 
 class _DayMutationView(HomeAssistantView):
-    """Shared POST shape for mark_day / undo_day (body: {"date": ...})."""
+    """Shared POST shape for mark_day / undo_day (body: {"date": ...}).
+
+    Login-only, mirroring the services it delegates to: the REST layer
+    must not be stricter than the service bus for the same mutation
+    (trip-viz-124 R1 #1).
+    """
 
     requires_auth = True
 
@@ -133,7 +142,6 @@ class _DayMutationView(HomeAssistantView):
         self.url = f"{API_BASE}/{service}"
         self.name = f"api:{DOMAIN}:{service}"
 
-    @require_admin
     async def post(self, request: web.Request) -> web.Response:
         """Apply the day mutation and return the refreshed payload."""
         hass = request.app["hass"]
@@ -175,23 +183,39 @@ class _DayMutationView(HomeAssistantView):
         return self.json(_data_payload(manager))
 
 
-def _manifest_version(hass: HomeAssistant) -> str:
+def _manifest_version(flags: dict) -> str:
+    """Return the panel cache buster: the manifest's mtime.
+
+    trip-viz-124 R1 #8: the previous integration-version lookup sat in a
+    wide except with only a debug log, so any failure silently froze both
+    the hub descriptor version and the ?ver= cache buster at a constant
+    ("dev") and an upgraded panel kept loading the stale cached module.
+    The mtime changes whenever the integration files are replaced and
+    needs no runtime query; on failure the URL simply drops ?ver (the
+    module still loads, only cached) and we warn once per HA run.
+    """
     try:
-        return async_get_loaded_integration(hass, DOMAIN).version or "dev"
-    except Exception:  # noqa: BLE001 — version is only a cache buster
-        _LOGGER.debug("Could not resolve integration version for panel URL")
-        return "dev"
+        return str(int((Path(__file__).parent / "manifest.json").stat().st_mtime))
+    except OSError:
+        if not flags.get("version_warned"):
+            _LOGGER.warning(
+                "trip_count: manifest.json unreadable, serving the panel "
+                "URL without a cache buster"
+            )
+            flags["version_warned"] = True
+        return ""
 
 
 def _descriptor(version: str) -> dict[str, Any]:
     """Hub-shell page descriptor (fumiha_hub registry contract)."""
+    module_url = f"{URL_BASE}/panel.js" + (f"?ver={version}" if version else "")
     return {
         "id": HUB_PAGE_ID,
         "title": HUB_PAGE_TITLE,
         "icon": PANEL_ICON,
         "order": HUB_PAGE_ORDER,
-        "version": version,
-        "module_url": f"{URL_BASE}/panel.js?ver={version}",
+        "version": version or "dev",
+        "module_url": module_url,
         "element": PANEL_ELEMENT,
     }
 
@@ -214,7 +238,7 @@ def _register_page(hass: HomeAssistant, flags: dict) -> None:
         flags["page_registered"] = False
         return
     if HUB_PAGE_ID not in registry:
-        registry[HUB_PAGE_ID] = _descriptor(_manifest_version(hass))
+        registry[HUB_PAGE_ID] = _descriptor(_manifest_version(flags))
         hass.bus.async_fire(
             HUB_BUS_EVENT_PAGE_CHANGED, {"id": HUB_PAGE_ID, "action": "register"}
         )
@@ -268,16 +292,16 @@ async def async_setup_web(hass: HomeAssistant) -> None:
 
     if not flags.get("static"):
         static_dir = Path(__file__).parent / "static"
-        await hass.http.async_register_static_paths(
-            [StaticPathConfig(URL_BASE, str(static_dir), cache_headers=False)]
-        )
-        # Lovelace card asset (step 6): same static registration session, a
-        # second path under /trip_count/www. HA allows one registration call
-        # with several configs; keeping them together avoids a second await
-        # on the (serialized) static path loader.
         www_dir = Path(__file__).parent / "www"
+        # One registration call for both static roots (panel + Lovelace card
+        # asset under /trip_count/www), as the HA API allows — the previous
+        # two awaits left a half-registered window (first path live, flag
+        # unset) if the second call failed (trip-viz-124 R1 #10).
         await hass.http.async_register_static_paths(
-            [StaticPathConfig(f"{URL_BASE}/www", str(www_dir), cache_headers=False)]
+            [
+                StaticPathConfig(URL_BASE, str(static_dir), cache_headers=False),
+                StaticPathConfig(f"{URL_BASE}/www", str(www_dir), cache_headers=False),
+            ]
         )
         flags["static"] = True
 

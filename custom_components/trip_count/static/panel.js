@@ -241,6 +241,7 @@ class TripCountPage extends HTMLElement {
       const payload = await this._fetch();
       if (seq !== this._seq) return;
       this._payload = payload;
+      this._toast = null; // a successful poll clears a stale error banner (R1 #4)
       this._render();
     } catch (err) {
       if (seq !== this._seq) return;
@@ -257,6 +258,10 @@ class TripCountPage extends HTMLElement {
   }
 
   async _mutate(url, day) {
+    // Invalidate any in-flight poll GET: it must not overwrite the
+    // mutation's response payload when it lands (R1 #2). The POST
+    // response itself is applied unconditionally.
+    this._seq += 1;
     const iso = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`;
     try {
       const response = await this._hass.fetchWithAuth(url, {
@@ -466,4 +471,9 @@ class TripCountPage extends HTMLElement {
   }
 }
 
-customElements.define("trip-count-page", TripCountPage);
+// Guard against a second module execution (e.g. the shell re-importing
+// a new ?ver= URL): redefining an element throws NotSupportedError and
+// the import fails, leaving the page on the stale old code (R1 #5).
+if (!customElements.get("trip-count-page")) {
+  customElements.define("trip-count-page", TripCountPage);
+}

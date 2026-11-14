@@ -15,10 +15,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - name: Install dependencies
         # Pin to what the VM gate verifies (HA 2026.1.x needs >=3.13, so a
         # 3.11 leg could never install the target HA and tested nothing).
         run: pip install ruff==0.16.9 pytest homeassistant==2026.1.*
+      - name: Install JS test dependencies
+        run: npm ci
       - name: Lint
         run: ruff check custom_components tests scripts dev
       - name: Format check
@@ -29,5 +34,16 @@ jobs:
         run: |
           node --check custom_components/trip_count/static/panel.js
           node --check custom_components/trip_count/www/trip-count-card.js
+      - name: Fixture drift check (marked-days)
+        # The committed fixture pins logic.iter_marked_dates output; a
+        # derivation change without a regenerated fixture fails here.
+        run: |
+          python tests/gen_day_fixture.py
+          git diff --exit-code -- tests/fixtures/
+      - name: DOM regressions
+        run: |
+          node tests/dom/day-parity.test.mjs
+          node tests/dom/panel-dom.test.mjs
+          node tests/dom/card-dom.test.mjs
       - name: Check translation key parity
         run: python scripts/check_translations.py

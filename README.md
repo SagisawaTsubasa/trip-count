@@ -51,7 +51,7 @@
 
 ## 面板与卡片
 
-**FumihaHub 面板页**（年历热力图+月视图 24 小时条带+点格补录/修正）:安装 FumihaHub 壳后自动挂入侧栏「出差天数统计」;未装壳时页面不可达(已知边界,不影响其余功能)。REST API 为 `GET /api/trip_count/data`(读时派生统计)与 `POST /api/trip_count/{mark_day,undo_day}`。
+**FumihaHub 面板页**（年历热力图+月视图 24 小时条带+点格补录/修正）:安装 FumihaHub 壳后自动挂入侧栏「出差天数统计」;未装壳时页面不可达(已知边界,不影响其余功能)。REST API 为 `GET /api/trip_count/data`(读时派生统计)与 `POST /api/trip_count/{mark_day,undo_day}`,权限与服务层同权:任意登录用户即可读写,无管理员门槛。面板与卡片界面文案为中文单语发布(不随 HA 语言切换;实体名仍走双语翻译键)。
 
 **Lovelace 卡片**(迷你年历热力图,读同一 REST API):
 

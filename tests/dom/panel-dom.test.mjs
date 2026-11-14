@@ -1,0 +1,228 @@
+/**
+ * DOM regression for the trip_count panel (trip-viz-124 R1 #7).
+ *
+ * Runs the production static/panel.js in jsdom against the shared mock
+ * REST API (dev/mock-trip-api.mjs) with the committed fixture segments
+ * (tests/fixtures/marked-days.json). Covers: initial load (stats, open
+ * badge, marked cells), the mark -> undo cell round trip, the error_key
+ * -> zh toast mapping, the refresh-success toast clear (R1 #4), the
+ * _mutate sequence invalidation nail (R1 #2) and the dev server static
+ * mapping (/trip_count/panel.js, /trip_count/www/trip-count-card.js ->
+ * HTTP 200).
+ */
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const repo = path.resolve(here, "..", "..");
+const fixture = JSON.parse(
+  readFileSync(path.join(repo, "tests", "fixtures", "marked-days.json"), "utf8"),
+);
+
+const { JSDOM } = await import("jsdom");
+const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+  url: "http://ha.local/",
+});
+globalThis.window = dom.window;
+globalThis.document = dom.window.document;
+globalThis.HTMLElement = dom.window.HTMLElement;
+globalThis.customElements = dom.window.customElements;
+
+const { createMockHass } = await import(
+  pathToFileURL(path.join(repo, "dev", "mock-trip-api.mjs")).href
+);
+await import(
+  pathToFileURL(
+    path.join(repo, "custom_components", "trip_count", "static", "panel.js"),
+  ).href
+);
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+async function until(fn, label, timeoutMs = 3000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      const value = fn();
+      if (value) return value;
+    } catch (err) {
+      // A re-render replaces shadow children mid-poll; keep waiting.
+    }
+    if (Date.now() > deadline) assert.fail(`timeout waiting for ${label}`);
+    await tick();
+  }
+}
+
+const NOW = "2026-09-01T10:00:00+08:00";
+const fixtureTrips = () => JSON.parse(JSON.stringify(fixture.trips));
+
+function mountPanel(mockHass) {
+  const el = document.createElement("trip-count-page");
+  document.body.appendChild(el);
+  el.hass = mockHass;
+  return el;
+}
+
+function firstStatNum(el) {
+  return el.shadowRoot.querySelectorAll(".stat .num")[0].textContent;
+}
+
+// -- initial load -------------------------------------------------------
+{
+  const el = mountPanel(createMockHass({ trips: fixtureTrips(), now: NOW }));
+  const stats = await until(
+    () => el.shadowRoot && el.shadowRoot.querySelector(".stats"),
+    "initial stats",
+  );
+  const badge = await until(
+    () => el.shadowRoot.querySelector(".head .badge"),
+    "open badge",
+  );
+  assert.equal(badge.textContent, "出差中 · 第 5 天");
+  const nums = stats.querySelectorAll(".stat .num");
+  assert.ok(nums[0].textContent.startsWith("14"), `year days: ${nums[0].textContent}`);
+  assert.ok(nums[1].textContent.startsWith("3"), `year trips: ${nums[1].textContent}`);
+  assert.ok(nums[2].textContent.startsWith("5"), `longest: ${nums[2].textContent}`);
+  assert.ok(nums[3].textContent.startsWith("1"), `month: ${nums[3].textContent}`);
+  const dayCell = (m, d) => el.shadowRoot.querySelectorAll(".monthcol")[m].children[d];
+  assert.ok(dayCell(7, 20).classList.contains("on"), "8-20 marked");
+  assert.ok(!dayCell(7, 25).classList.contains("on"), "8-25 unmarked");
+  assert.ok(dayCell(7, 25).classList.contains("past"), "8-25 clickable");
+  assert.ok(dayCell(7, 26).classList.contains("on"), "8-26 marked");
+  el.remove();
+}
+
+// -- mark -> undo round trip --------------------------------------------
+{
+  const el = mountPanel(createMockHass({ trips: fixtureTrips(), now: NOW }));
+  await until(() => el.shadowRoot && el.shadowRoot.querySelector(".stats"), "roundtrip stats");
+  const dayCell = () => el.shadowRoot.querySelectorAll(".monthcol")[7].children[25];
+  const day25 = await until(() => {
+    const cell = dayCell();
+    return cell && cell.classList.contains("past") ? cell : null;
+  }, "day 25 cell");
+  day25.click();
+  await until(() => {
+    const cell = dayCell();
+    return cell && cell.classList.contains("on") ? cell : null;
+  }, "day 25 marked");
+  assert.ok(firstStatNum(el).startsWith("15"), `after mark: ${firstStatNum(el)}`);
+  dayCell().click();
+  await until(() => {
+    const cell = dayCell();
+    return cell && !cell.classList.contains("on") ? cell : null;
+  }, "day 25 unmarked again");
+  assert.ok(firstStatNum(el).startsWith("14"), `after undo: ${firstStatNum(el)}`);
+  el.remove();
+}
+
+// -- error_key -> zh toast mapping + refresh clears the banner ----------
+{
+  const mock = createMockHass({ trips: fixtureTrips(), now: NOW });
+  const el = mountPanel(mock);
+  await until(() => el.shadowRoot && el.shadowRoot.querySelector(".stats"), "toast stats");
+  el.hass = {
+    language: "zh-Hans",
+    async fetchWithAuth(url, opts = {}) {
+      if (!opts.method) return mock.fetchWithAuth(url, opts);
+      return new Response(
+        JSON.stringify({ ok: false, error_key: "undo_day_in_open_trip" }),
+        { status: 400, headers: { "Content-Type": "application/json" } },
+      );
+    },
+  };
+  const dayCell = () => el.shadowRoot.querySelectorAll(".monthcol")[7].children[21];
+  const day21 = await until(() => {
+    const cell = dayCell();
+    return cell && cell.classList.contains("on") ? cell : null;
+  }, "day 21 covered cell");
+  day21.click();
+  const toast = await until(() => el.shadowRoot.querySelector(".toast"), "error toast");
+  assert.equal(toast.textContent, "该日期在正在进行的出差段内，请先按「回家」闭段再撤销。");
+  el.hass = mock;
+  await el._refresh();
+  assert.equal(el.shadowRoot.querySelector(".toast"), null, "refresh clears the banner");
+  el.remove();
+}
+
+// -- _mutate invalidates an in-flight poll (R1 #2) -----------------------
+{
+  let releaseGet;
+  const parkedGet = new Promise((resolve) => {
+    releaseGet = resolve;
+  });
+  const mock = createMockHass({ trips: fixtureTrips(), now: NOW });
+  const seqMock = {
+    language: "zh-Hans",
+    fetchWithAuth(url, opts = {}) {
+      if (!opts.method) return parkedGet.then(() => mock.fetchWithAuth(url, opts));
+      return mock.fetchWithAuth(url, opts);
+    },
+  };
+  const el = mountPanel(seqMock);
+  await tick(); // let the parked GET issue (seq = 1)
+  // Payload has not loaded yet, so the click path cannot be used here;
+  // the mutation entry itself is what R1 #2 pins (click path above).
+  el._mutate("/api/trip_count/mark_day", new Date(2026, 7, 25));
+  await until(() => el.shadowRoot && el.shadowRoot.querySelector(".stats"), "seq stats");
+  assert.ok(firstStatNum(el).startsWith("15"), `mutation applied: ${firstStatNum(el)}`);
+  releaseGet(); // the stale pre-mutation GET lands now
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.ok(
+    firstStatNum(el).startsWith("15"),
+    `stale poll must not overwrite the mutation payload: ${firstStatNum(el)}`,
+  );
+  el.remove();
+}
+
+// -- dev server static mapping (panel + card assets, R1 #7) --------------
+async function startServe() {
+  let lastErr;
+  for (const bin of ["python", "python3"]) {
+    try {
+      const child = spawn(bin, [path.join(repo, "dev", "serve.py"), "0"], {
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      const port = await new Promise((resolve, reject) => {
+        let out = "";
+        const timer = setTimeout(() => reject(new Error("serve timeout")), 10000);
+        child.stdout.on("data", (chunk) => {
+          out += chunk;
+          const match = out.match(/http:\/\/127\.0\.0\.1:(\d+)\//);
+          if (match) {
+            clearTimeout(timer);
+            resolve(Number(match[1]));
+          }
+        });
+        child.on("error", (err) => {
+          clearTimeout(timer);
+          reject(err);
+        });
+      });
+      return { child, port };
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr;
+}
+
+{
+  const { child, port } = await startServe();
+  try {
+    const base = `http://127.0.0.1:${port}`;
+    const panelResp = await fetch(`${base}/trip_count/panel.js`);
+    assert.equal(panelResp.status, 200, "panel.js over /trip_count/");
+    assert.ok((await panelResp.text()).includes("trip-count-page"));
+    const cardResp = await fetch(`${base}/trip_count/www/trip-count-card.js`);
+    assert.equal(cardResp.status, 200, "card over /trip_count/www/");
+    assert.ok((await cardResp.text()).includes("trip-count-card"));
+  } finally {
+    child.kill();
+  }
+}
+
+console.log("panel DOM regressions OK");

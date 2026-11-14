@@ -1,0 +1,194 @@
+"""REST endpoint tests for the web layer over real aiohttp routing.
+
+Nail for trip-viz-124 R1 #7: the three REST endpoints had no automated
+coverage, so a broken view only surfaced in the browser. The views are
+registered through HomeAssistantView.register (the same handler factory
+and routing HA core uses) on a real aiohttp application; a middleware
+marks the request authenticated exactly like HA's auth middleware does
+(components/http/auth.py sets request[KEY_AUTHENTICATED]) — the
+endpoints are login-level since R1 #1, so no admin user is involved.
+hass.http is only stubbed where a bare HomeAssistant has no http
+component at all (make_hass).
+"""
+
+import asyncio
+from datetime import timedelta
+
+import pytest
+
+pytest.importorskip("homeassistant")
+
+from aiohttp import web as aiohttp_web  # noqa: E402
+from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
+from test_manager import StubEntry, make_hass  # noqa: E402
+
+import homeassistant.util.dt as dt_util  # noqa: E402
+from custom_components.trip_count import (  # noqa: E402
+    DOMAIN,
+    SERVICE_MARK_DAY,
+    SERVICE_UNDO_DAY,
+    TripCountData,
+)
+from custom_components.trip_count.logic import DATA_TRIPS  # noqa: E402
+from custom_components.trip_count.web import (  # noqa: E402
+    API_BASE,
+    DataView,
+    _DayMutationView,
+)
+from homeassistant.helpers.http import KEY_AUTHENTICATED  # noqa: E402
+
+
+def _build_app(hass) -> aiohttp_web.Application:
+    """Register the web views on a real aiohttp app, logged in."""
+
+    @aiohttp_web.middleware
+    async def _login_bypass(request, handler):
+        request[KEY_AUTHENTICATED] = True
+        return await handler(request)
+
+    app = aiohttp_web.Application(middlewares=[_login_bypass])
+    app["hass"] = hass
+    for view in (
+        DataView(),
+        _DayMutationView(SERVICE_MARK_DAY),
+        _DayMutationView(SERVICE_UNDO_DAY),
+    ):
+        view.register(hass, app, app.router)
+    return app
+
+
+async def _setup_manager(tmp_path):
+    """Return (hass, manager) registered as the loaded entry's runtime.
+
+    The views read the manager from hass.data[DOMAIN] (web._get_manager),
+    mirroring what async_setup_entry installs.
+    """
+    hass = make_hass(tmp_path)
+    entry = StubEntry()
+    manager = TripCountData(hass, entry)
+    await manager.async_initialize()
+    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = manager
+    return hass, manager
+
+
+async def _make_client(hass) -> TestClient:
+    client = TestClient(TestServer(_build_app(hass)))
+    await client.start_server()
+    return client
+
+
+def test_data_view_503_without_manager(tmp_path):
+    """GET /data and the POST endpoints return 503 before any entry loads."""
+
+    async def scenario():
+        hass = make_hass(tmp_path)
+        client = await _make_client(hass)
+        try:
+            resp = await client.get(f"{API_BASE}/data")
+            assert resp.status == 503
+            assert await resp.json() == {"ok": False, "error": "集成未加载"}
+            resp = await client.post(
+                f"{API_BASE}/mark_day", json={"date": "2026-08-25"}
+            )
+            assert resp.status == 503
+            assert await resp.json() == {"ok": False, "error": "集成未加载"}
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
+
+
+def test_data_view_serves_derived_payload(tmp_path):
+    """GET /data serves the ok payload from the loaded manager."""
+
+    async def scenario():
+        hass, _manager = await _setup_manager(tmp_path)
+        client = await _make_client(hass)
+        try:
+            resp = await client.get(f"{API_BASE}/data")
+            assert resp.status == 200
+            body = await resp.json()
+            assert body["ok"] is True
+            assert body["trips"] == []
+            assert "now" in body
+            assert "years" in body and "months" in body
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
+
+
+def test_post_400_branches(tmp_path):
+    """Both POST endpoints answer 400 for bad JSON / date shapes."""
+
+    async def scenario():
+        hass, _manager = await _setup_manager(tmp_path)
+        client = await _make_client(hass)
+        try:
+            resp = await client.post(f"{API_BASE}/mark_day", data="not-json")
+            assert resp.status == 400
+            assert (await resp.json())["error"] == "请求体不是合法 JSON"
+            resp = await client.post(f"{API_BASE}/mark_day", json={"day": "2026-08-25"})
+            assert resp.status == 400
+            assert (await resp.json())["error"] == "缺少 date 字段(YYYY-MM-DD)"
+            resp = await client.post(
+                f"{API_BASE}/mark_day", json={"date": "25/08/2026"}
+            )
+            assert resp.status == 400
+            assert (await resp.json())["error"].startswith("日期格式无效")
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
+
+
+def test_post_error_key_paths(tmp_path):
+    """Service rejections surface as 400 with the translation error_key."""
+
+    async def scenario():
+        hass, manager = await _setup_manager(tmp_path)
+        client = await _make_client(hass)
+        try:
+            resp = await client.post(
+                f"{API_BASE}/mark_day", json={"date": "2099-01-01"}
+            )
+            assert resp.status == 400
+            assert (await resp.json())["error_key"] == "mark_day_future"
+            manager.data[DATA_TRIPS] = [
+                {
+                    "start": (dt_util.now() - timedelta(hours=1)).isoformat(),
+                    "end": None,
+                }
+            ]
+            resp = await client.post(
+                f"{API_BASE}/undo_day",
+                json={"date": dt_util.now().date().isoformat()},
+            )
+            assert resp.status == 400
+            assert (await resp.json())["error_key"] == "undo_day_in_open_trip"
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
+
+
+def test_mark_then_undo_round_trip(tmp_path):
+    """POST mark_day then undo_day mutate storage and echo the payload."""
+
+    async def scenario():
+        hass, _manager = await _setup_manager(tmp_path)
+        client = await _make_client(hass)
+        try:
+            yesterday = (dt_util.now() - timedelta(days=1)).date().isoformat()
+            resp = await client.post(f"{API_BASE}/mark_day", json={"date": yesterday})
+            assert resp.status == 200
+            body = await resp.json()
+            assert body["ok"] is True
+            assert len(body["trips"]) == 1
+            resp = await client.post(f"{API_BASE}/undo_day", json={"date": yesterday})
+            assert resp.status == 200
+            assert (await resp.json())["trips"] == []
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
