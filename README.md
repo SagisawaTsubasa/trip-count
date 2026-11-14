@@ -49,6 +49,22 @@
 | `trip_count.mark_day` | 补录出差天,字段 `date`(必填);相邻出差段自动合并为同一次出差 |
 | `trip_count.undo_day` | 撤销出差天,字段 `date`(必填);当天处在进行中的出差段内时会被拒绝 |
 
+## 面板与卡片
+
+**FumihaHub 面板页**（年历热力图+月视图 24 小时条带+点格补录/修正）:安装 FumihaHub 壳后自动挂入侧栏「出差天数统计」;未装壳时页面不可达(已知边界,不影响其余功能)。REST API 为 `GET /api/trip_count/data`(读时派生统计)与 `POST /api/trip_count/{mark_day,undo_day}`。
+
+**Lovelace 卡片**(迷你年历热力图,读同一 REST API):
+
+1. 设置 → 仪表盘 → 右上菜单 → 管理资源 → 添加资源
+2. URL 填 `/trip_count/www/trip-count-card.js`,类型选 **JavaScript 模块**
+3. 仪表盘添加手动卡片:
+
+```yaml
+type: custom:trip-count-card
+# title: 出差天数统计   (可选)
+# year: 2026           (可选,默认当前年)
+```
+
 ## 数据与补录
 
 - 数据保存在 `.storage/trip_count.<entry_id>` 的出差段列表中,独立于 recorder 数据库
