@@ -223,17 +223,20 @@ class TripCountData:
         if not self._dirty:
             return
         async with self._persist_lock:
-            if not self._dirty:
-                # A concurrent persist flushed the flag while we waited.
-                return
-            try:
-                await self.store.async_save(self.data)
-            except Exception:
-                # Keep the dirty flag so the next change retries instead of
-                # silently losing this version.
-                _LOGGER.exception("trip_count: failed to persist data")
-                return
-            self._dirty = False
+            # Clear before saving: a change landing while the save is in
+            # flight re-sets the flag and the loop flushes it too. The old
+            # clear-after-save shape dropped such changes (the queued caller
+            # saw a clean flag and returned without writing).
+            while self._dirty:
+                self._dirty = False
+                try:
+                    await self.store.async_save(self.data)
+                except Exception:
+                    # Keep the dirty flag so the next change retries instead
+                    # of silently losing this version.
+                    self._dirty = True
+                    _LOGGER.exception("trip_count: failed to persist data")
+                    return
 
     def _update_entities(self) -> None:
         """Push current values to all registered entities."""

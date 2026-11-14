@@ -15,11 +15,14 @@ pytest.importorskip("homeassistant")
 import homeassistant.util.dt as dt_util  # noqa: E402
 from custom_components.trip_count import (  # noqa: E402
     DOMAIN,
+    SERVICE_DEPART,
     SERVICE_MARK_DAY,
     TripCountData,
     _async_update_listener,
     _register_services,
+    async_setup_entry,
 )
+from custom_components.trip_count.const import CONF_CLEANABLE_RESET  # noqa: E402
 from homeassistant.core import HomeAssistant  # noqa: E402
 from homeassistant.exceptions import ServiceValidationError  # noqa: E402
 from homeassistant.helpers.storage import STORAGE_DIR  # noqa: E402
@@ -164,5 +167,129 @@ def test_update_listener_reloads_entry(tmp_path):
         entry = StubEntry()
         await _async_update_listener(hass, entry)
         assert reloaded == [entry.entry_id]
+
+    asyncio.run(scenario())
+
+
+def test_persist_concurrent_change_not_lost(tmp_path):
+    """A change landing during an in-flight save is flushed, not dropped.
+
+    Regression nail for the lost-write window: clearing the dirty flag
+    only after the save let a concurrent caller queued on the lock see a
+    clean flag and return without ever writing its change.
+    """
+
+    async def scenario():
+        hass = make_hass(tmp_path)
+        manager = TripCountData(hass, StubEntry())
+        manager.data = {"trips": [], "cleanable": False, "cleanable_until": None}
+        manager._dirty = True
+        saved = []
+        in_save = asyncio.Event()
+        release = asyncio.Event()
+
+        async def slow_save(data):
+            """Match Store.async_save(data); snapshot at entry, then park."""
+            snapshot = json.loads(json.dumps(data))
+            in_save.set()
+            await release.wait()
+            saved.append(snapshot)
+
+        manager.store.async_save = slow_save
+        first = asyncio.get_running_loop().create_task(manager._persist())
+        await in_save.wait()
+        # Concurrent caller mutates data, marks dirty, queues on the lock.
+        manager.data["trips"].append(
+            {"start": "2026-08-25T08:00:00+08:00", "end": None}
+        )
+        manager._dirty = True
+        second = asyncio.get_running_loop().create_task(manager._persist())
+        release.set()
+        await first
+        await second
+        assert manager._dirty is False
+        assert any(snapshot["trips"] for snapshot in saved)
+
+    asyncio.run(scenario())
+
+
+def test_setup_registers_update_listener_and_applies_options(tmp_path):
+    """Options changes are wired to a reload so they take effect.
+
+    Nail for R1 #6: setup must attach the update listener to the entry;
+    deleting that line turns this test red.
+    """
+
+    async def scenario():
+        hass = make_hass(tmp_path)
+        entry = StubEntry()
+        listeners = []
+        entry.add_update_listener = listeners.append
+        reloads = []
+        forwarded = []
+
+        class FakeConfigEntries:
+            async def async_reload(self, entry_id):
+                """Match ConfigEntries.async_reload(entry_id)."""
+                reloads.append(entry_id)
+
+            async def async_forward_entry_setups(self, config_entry, platforms):
+                """Match ConfigEntries.async_forward_entry_setups(...)."""
+                forwarded.append(platforms)
+
+        hass.config_entries = FakeConfigEntries()
+        assert await async_setup_entry(hass, entry) is True
+        assert len(listeners) == 1
+        entry.options = {CONF_CLEANABLE_RESET: False}
+        await listeners[0](hass, entry)
+        assert reloads == [entry.entry_id]
+        assert forwarded
+        # A manager built after the reload reads the new option value.
+        manager = TripCountData(hass, entry)
+        await manager.async_initialize()
+        assert manager.cleanable_reset is False
+
+    asyncio.run(scenario())
+
+
+def test_setup_retry_after_forward_failure_stops_stale_manager(tmp_path):
+    """A setup retry shuts the stale manager down instead of leaking it.
+
+    Nail for R1 #7: without the stale guard the first manager's timer and
+    store keep running alongside the new one (double timer, stale writes).
+    """
+
+    async def scenario():
+        hass = make_hass(tmp_path)
+        entry = StubEntry()
+        attempts = {"count": 0}
+
+        class FlakyConfigEntries:
+            async def async_forward_entry_setups(self, config_entry, platforms):
+                """Match ConfigEntries.async_forward_entry_setups(...)."""
+                attempts["count"] += 1
+                if attempts["count"] == 1:
+                    raise RuntimeError("platform forwarding boom")
+
+        hass.config_entries = FlakyConfigEntries()
+        with pytest.raises(RuntimeError):
+            await async_setup_entry(hass, entry)
+        stale = hass.data[DOMAIN][entry.entry_id]
+        shutdown_calls = []
+        original_shutdown = stale.async_shutdown
+
+        async def spy_shutdown():
+            shutdown_calls.append(1)
+            await original_shutdown()
+
+        stale.async_shutdown = spy_shutdown
+        assert await async_setup_entry(hass, entry) is True
+        assert shutdown_calls == [1]
+        assert hass.data[DOMAIN][entry.entry_id] is not stale
+        # On_unload callbacks (run by HA core on failed setup/unload) must
+        # remove the registered services.
+        for func in entry._on_unload:
+            func()
+        assert not hass.services.has_service(DOMAIN, SERVICE_DEPART)
 
     asyncio.run(scenario())
