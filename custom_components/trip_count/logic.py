@@ -22,16 +22,42 @@ TRIP_START = "start"
 TRIP_END = "end"
 
 
-def _parse_datetime(value: object) -> Optional[datetime]:
-    """Parse a datetime from an ISO string, or return None."""
+class FutureDayError(ValueError):
+    """A day after today was requested (mark_day / undo_day)."""
+
+
+class OpenTripDayError(ValueError):
+    """The requested day lies inside the currently open trip segment."""
+
+
+def _parse_datetime(value: object, tz: Optional[tzinfo] = None) -> Optional[datetime]:
+    """Parse an aware datetime from an ISO string, or return None.
+
+    Segments written by this integration always carry an offset, so a naive
+    timestamp means a manual ``.storage`` edit or an external tool. The
+    storage-read path passes ``tz`` (the timezone of ``now``) so such entries
+    are repaired by attaching the configured zone instead of crashing the
+    aware/naive comparisons; internal re-parses of already-canonical segments
+    leave ``tz`` unset (canonical segments are always aware, so a naive value
+    there is rejected).
+    """
     if isinstance(value, datetime):
-        return value
-    if isinstance(value, str):
+        parsed = value
+    elif isinstance(value, str):
         try:
-            return datetime.fromisoformat(value)
+            parsed = datetime.fromisoformat(value)
         except ValueError:
             return None
-    return None
+    else:
+        return None
+    if parsed.tzinfo is None:
+        if tz is None:
+            return None
+        _LOGGER.warning(
+            "trip_count: naive datetime %r, attaching local timezone", value
+        )
+        parsed = parsed.replace(tzinfo=tz)
+    return parsed
 
 
 def _day_bounds(day: date, tz: Optional[tzinfo]) -> Tuple[datetime, datetime]:
@@ -42,17 +68,17 @@ def _day_bounds(day: date, tz: Optional[tzinfo]) -> Tuple[datetime, datetime]:
     )
 
 
-def _parse_entry(item: object) -> Optional[dict]:
+def _parse_entry(item: object, tz: Optional[tzinfo]) -> Optional[dict]:
     """Parse one storage entry into a canonical segment, or None if malformed."""
     if not isinstance(item, dict):
         return None
-    start = _parse_datetime(item.get(TRIP_START))
+    start = _parse_datetime(item.get(TRIP_START), tz)
     if start is None:
         return None
     raw_end = item.get(TRIP_END)
     end: Optional[datetime] = None
     if raw_end is not None:
-        end = _parse_datetime(raw_end)
+        end = _parse_datetime(raw_end, tz)
         if end is None:
             return None
     if end is not None and end < start:
@@ -96,7 +122,7 @@ def normalize_trips(data: dict, now: datetime) -> bool:
         return True
     parsed: List[dict] = []
     for item in trips:
-        entry = _parse_entry(item)
+        entry = _parse_entry(item, now.tzinfo)
         if entry is None:
             _LOGGER.warning("trip_count: dropping malformed trip entry: %r", item)
         else:
@@ -124,22 +150,26 @@ def normalize_trips(data: dict, now: datetime) -> bool:
         last = merged[-1]
         last_end = _parse_datetime(last[TRIP_END])
         if last_end is None:
-            # The open trip covers through today; later past-dated segments
-            # are subsumed by it.
-            if start.date() <= now.date():
-                _LOGGER.warning(
-                    "trip_count: dropping segment after open trip: %s",
-                    trip[TRIP_START],
-                )
-                continue
-            merged.append(trip)
+            # The open trip extends through now and every remaining segment
+            # is past-dated (future-dated ones were dropped above), so each
+            # of them is contained in the open trip.
+            _LOGGER.warning(
+                "trip_count: dropping segment after open trip: %s",
+                trip[TRIP_START],
+            )
             continue
-        if start.date() <= last_end.date():
+        if start < last_end:
+            # Merge only on a real moment overlap, not on a shared date:
+            # disjoint segments on the same day are two trips and must keep
+            # the trip count they had in memory across a restart.
             _LOGGER.warning(
                 "trip_count: merging overlapping trip segments at %s",
                 trip[TRIP_START],
             )
-            last[TRIP_END] = trip[TRIP_END]
+            # A contained segment must not truncate the tail of the segment
+            # covering it; only a later end (or an open segment) extends it.
+            if end is None or end > last_end:
+                last[TRIP_END] = trip[TRIP_END]
             continue
         merged.append(trip)
     changed = merged != trips
@@ -296,13 +326,16 @@ def mark_day(data: dict, day: date, now: datetime) -> bool:
     stay a single trip. Returns True when storage changed.
     """
     if day > now.date():
-        raise ValueError("cannot mark a day in the future")
+        raise FutureDayError("cannot mark a day in the future")
     trips = data.setdefault(DATA_TRIPS, [])
     for trip in trips:
         bounds = _segment_bounds(trip, now)
         if bounds is not None and bounds[0].date() <= day <= bounds[1].date():
             return False
     day_start, day_end = _day_bounds(day, now.tzinfo)
+    # Backfilling today must never write a future end: ``now`` is the upper
+    # bound, so the next normalize_trips run does not clamp our own write.
+    day_end = min(day_end, now)
     prev = None
     nxt = None
     for trip in trips:
@@ -335,13 +368,13 @@ def undo_day(data: dict, day: date, now: datetime) -> bool:
     any closed segment.
     """
     if day > now.date():
-        raise ValueError("cannot undo a day in the future")
+        raise FutureDayError("cannot undo a day in the future")
     trips = data.setdefault(DATA_TRIPS, [])
     current = open_trip(data)
     if current is not None:
         start = _parse_datetime(current[TRIP_START])
         if start is not None and start.date() <= day <= now.date():
-            raise ValueError("day is inside the currently open trip")
+            raise OpenTripDayError("day is inside the currently open trip")
     changed = False
     for trip in list(trips):
         start = _parse_datetime(trip.get(TRIP_START))

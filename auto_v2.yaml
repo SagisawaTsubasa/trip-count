@@ -1,15 +1,21 @@
+# 出差离家/回家联动样例（随批施工件）。
+# 触发实体 id：0.2.0 实体带 has_entity_name，entity_id = slugify(设备名
+# 「出差天数统计」+ 空格 + 实体名「出差中」)；HA slugify 把中文转拼音
+# （HA 2026.1.3 实证），即 chu_chai_tian_shu_tong_ji_chu_chai_zhong。
+# 步8 真机接线时须以实际 entity_id 复核；若设备在注册表被改名，此 id
+# 会漂移，需同步更新本文件。
 alias: 离家自动化 v2
 description: "由 trip_count 集成负责计数,本自动化只处理离家/回家时的设备联动"
 triggers:
   - trigger: state
     entity_id:
-      - binary_sensor.trip_count_away
+      - binary_sensor.chu_chai_tian_shu_tong_ji_chu_chai_zhong
     to:
       - "on"
     id: 离家
   - trigger: state
     entity_id:
-      - binary_sensor.trip_count_away
+      - binary_sensor.chu_chai_tian_shu_tong_ji_chu_chai_zhong
     to:
       - "off"
     id: 回家

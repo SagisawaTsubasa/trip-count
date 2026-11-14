@@ -7,6 +7,8 @@ from logic import (
     DATA_TRIPS,
     TRIP_END,
     TRIP_START,
+    FutureDayError,
+    OpenTripDayError,
     close_open_trip,
     current_trip_day_n,
     days_by_month,
@@ -286,3 +288,70 @@ def test_storage_roundtrip_flow():
     assert start_open_trip(data, dt(2026, 9, 1, 6))
     assert days_by_year(data, dt(2026, 9, 1, 7)) == {2026: 4}
     assert normalize_trips(data, dt(2026, 9, 1, 7)) is False
+
+
+def test_normalize_keeps_same_day_disjoint_segments_separate():
+    """Two disjoint same-day segments are two trips; a restart must not merge them."""
+    data = {
+        DATA_TRIPS: [
+            seg(dt(2026, 8, 31, 8), dt(2026, 8, 31, 12)),
+            seg(dt(2026, 8, 31, 15)),
+        ]
+    }
+    assert normalize_trips(data, dt(2026, 9, 1, 8)) is False
+    assert trip_count(data) == 2
+    # The still-open segment covers through now: 8/31 plus today.
+    assert days_by_year(data, dt(2026, 9, 1, 8)) == {2026: 2}
+
+
+def test_normalize_contained_segment_keeps_outer_end():
+    """A contained segment must not truncate the tail of the covering segment."""
+    data = {
+        DATA_TRIPS: [
+            seg(dt(2026, 8, 1, 8), dt(2026, 8, 31, 8)),
+            seg(dt(2026, 8, 5, 8), dt(2026, 8, 6, 8)),
+        ]
+    }
+    assert normalize_trips(data, dt(2026, 9, 1, 8)) is True
+    trips = data[DATA_TRIPS]
+    assert len(trips) == 1
+    assert trips[0][TRIP_END] == dt(2026, 8, 31, 8).isoformat()
+
+
+def test_mark_day_today_end_never_future():
+    """Backfilling today must not write a future end normalize would clamp."""
+    now = dt(2026, 8, 31, 12)
+    data = {DATA_TRIPS: []}
+    assert mark_day(data, date(2026, 8, 31), now) is True
+    end = datetime.fromisoformat(data[DATA_TRIPS][0][TRIP_END])
+    assert end <= now
+    assert normalize_trips(data, now) is False
+
+
+def test_normalize_repairs_naive_timestamps_with_local_tz():
+    """Hand-edited naive timestamps are repaired instead of crashing setup."""
+    data = {
+        DATA_TRIPS: [
+            {"start": "2026-08-25T08:00:00", "end": "2026-08-25T20:00:00"},
+            {"start": "2026-08-26T07:00:00", "end": "2026-08-26T20:00:00"},
+        ]
+    }
+    assert normalize_trips(data, dt(2026, 8, 28, 8)) is True
+    trips = data[DATA_TRIPS]
+    assert len(trips) == 2
+    for trip in trips:
+        parsed = datetime.fromisoformat(trip[TRIP_START])
+        assert parsed.tzinfo is not None
+    assert days_by_year(data, dt(2026, 8, 28, 8)) == {2026: 2}
+
+
+def test_day_validation_errors_are_typed():
+    """The service layer maps these to translation keys via their exact type."""
+    with pytest.raises(FutureDayError):
+        mark_day({DATA_TRIPS: []}, date(2026, 9, 1), dt(2026, 8, 31, 12))
+    with pytest.raises(OpenTripDayError):
+        undo_day(
+            {DATA_TRIPS: [seg(dt(2026, 8, 25, 8))]},
+            date(2026, 8, 26),
+            dt(2026, 8, 26, 8),
+        )

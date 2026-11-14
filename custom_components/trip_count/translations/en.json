@@ -1,0 +1,64 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Business Trip Tracker",
+        "description": "Record business trips with two buttons: press Depart when leaving and Back when returning home. Each day inside a trip segment counts as one away day; a same-day round trip counts as 1 day."
+      }
+    },
+    "abort": {
+      "already_configured": "Already configured. Settings can be changed under Configure."
+    }
+  },
+  "exceptions": {
+    "mark_day_future": {
+      "message": "Cannot mark a day in the future."
+    },
+    "undo_day_future": {
+      "message": "Cannot undo a day in the future."
+    },
+    "undo_day_in_open_trip": {
+      "message": "That day is inside the currently open trip; close the trip with Back before undoing."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Business Trip Tracker options",
+        "data": {
+          "cleanable_reset": "Auto-reset the cleanable switch after 48 hours"
+        }
+      }
+    }
+  },
+  "services": {
+    "depart": {
+      "name": "Depart (open segment)",
+      "description": "Record the start of a business trip (open segment). Ignored when a trip is already open."
+    },
+    "back": {
+      "name": "Back (close segment)",
+      "description": "End the current business trip segment (close segment). Ignored when no trip is open."
+    },
+    "mark_day": {
+      "name": "Mark away day",
+      "description": "Mark a date as an away day. Adjacent trip segments are merged into the same trip.",
+      "fields": {
+        "date": {
+          "name": "Date",
+          "description": "The date to mark (cannot be in the future)."
+        }
+      }
+    },
+    "undo_day": {
+      "name": "Undo away day",
+      "description": "Remove the away mark of a date (removes the day from its trip segment). Rejected while the day is inside the currently open trip; close the trip with Back first.",
+      "fields": {
+        "date": {
+          "name": "Date",
+          "description": "The date to undo."
+        }
+      }
+    }
+  }
+}
