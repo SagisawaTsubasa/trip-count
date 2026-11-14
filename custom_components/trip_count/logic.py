@@ -1,24 +1,29 @@
-"""Pure counting logic for the trip_count integration.
+"""Pure segment model for the trip_count integration.
+
+A trip is a segment opened by the depart button and closed by the back
+button. Every calendar day covered by a segment counts as one away day, so a
+same-day round trip counts as one day. The segment list stored under ``trips``
+is the single source of truth; all statistics (days per year, days per month,
+trip counts, longest trip) are derived at read time and never stored.
 
 This module intentionally does not import Home Assistant so that it can be
 unit tested with a plain Python interpreter.
 """
 
-from datetime import date, datetime, time, timedelta
-from typing import Dict, Iterable, Optional
+import logging
+from datetime import date, datetime, time, timedelta, tzinfo
+from typing import Dict, Iterable, List, Optional, Set, Tuple
 
-KEEP_DAILY_HOURS = 7
+_LOGGER = logging.getLogger(__name__)
 
 # Storage keys. Single source of truth; const.py re-exports these.
-DATA_AWAY_SINCE = "away_since"
-DATA_DAILY_HOURS = "daily_hours"
-DATA_DAYS = "days"
-DATA_LAST_COUNTED = "last_counted"
-DATA_TRIP_START = "trip_start"
+DATA_TRIPS = "trips"
+TRIP_START = "start"
+TRIP_END = "end"
 
 
 def _parse_datetime(value: object) -> Optional[datetime]:
-    """Parse a datetime from an ISO string, or return the value unchanged."""
+    """Parse a datetime from an ISO string, or return None."""
     if isinstance(value, datetime):
         return value
     if isinstance(value, str):
@@ -29,157 +34,343 @@ def _parse_datetime(value: object) -> Optional[datetime]:
     return None
 
 
-def _parse_date(value: object) -> Optional[date]:
-    """Parse a date from an ISO string, or return the value unchanged."""
-    if isinstance(value, date) and not isinstance(value, datetime):
-        return value
-    if isinstance(value, str):
-        try:
-            return date.fromisoformat(value)
-        except ValueError:
+def _day_bounds(day: date, tz: Optional[tzinfo]) -> Tuple[datetime, datetime]:
+    """Return the [00:00:00, 23:59:59.999999] bounds of a calendar day."""
+    return (
+        datetime.combine(day, time.min, tzinfo=tz),
+        datetime.combine(day, time.max, tzinfo=tz),
+    )
+
+
+def _parse_entry(item: object) -> Optional[dict]:
+    """Parse one storage entry into a canonical segment, or None if malformed."""
+    if not isinstance(item, dict):
+        return None
+    start = _parse_datetime(item.get(TRIP_START))
+    if start is None:
+        return None
+    raw_end = item.get(TRIP_END)
+    end: Optional[datetime] = None
+    if raw_end is not None:
+        end = _parse_datetime(raw_end)
+        if end is None:
             return None
-    return None
+    if end is not None and end < start:
+        return None
+    return {
+        TRIP_START: start.isoformat(),
+        TRIP_END: end.isoformat() if end is not None else None,
+    }
 
 
-def next_boundary(after: datetime, boundary_hour: int) -> datetime:
-    """Return the first day boundary crossing strictly after the given time."""
-    candidate = after.replace(hour=boundary_hour, minute=0, second=0, microsecond=0)
-    if candidate <= after:
-        candidate = candidate + timedelta(days=1)
-    return candidate
+def _start_key(trip: dict) -> datetime:
+    """Return the start datetime used for ordering segments."""
+    start = _parse_datetime(trip[TRIP_START])
+    if start is None:
+        # Callers pass canonical segments produced by _parse_entry.
+        raise ValueError(f"segment has no parseable start: {trip!r}")
+    return start
 
 
-def iter_crossings(
-    start: datetime, end: datetime, boundary_hour: int
-) -> Iterable[datetime]:
-    """Yield day boundary crossings in the half-open interval (start, end]."""
-    crossing = next_boundary(start, boundary_hour)
-    while crossing <= end:
-        yield crossing
-        crossing = next_boundary(crossing, boundary_hour)
+def _sort_trips(trips: List[dict]) -> None:
+    """Sort segments in place by start time."""
+    trips.sort(key=_start_key)
 
 
-def count_days_by_year(
-    start: datetime, end: datetime, boundary_hour: int
-) -> Dict[int, int]:
-    """Count boundary crossings in (start, end] grouped by crossing year."""
+def normalize_trips(data: dict, now: datetime) -> bool:
+    """Validate and repair the segment list read from storage.
+
+    Single defense point for bad values: malformed entries are dropped with a
+    warning, at most one open segment survives (the earliest), overlapping
+    segments are merged, future-dated segments are dropped, and future end
+    times are clamped to now. Returns True when storage must be rewritten
+    (the caller persists the self-healed list).
+    """
+    trips = data.get(DATA_TRIPS)
+    if not isinstance(trips, list):
+        if trips is not None:
+            _LOGGER.warning(
+                "trip_count: trips is %s, resetting to empty", type(trips).__name__
+            )
+        data[DATA_TRIPS] = []
+        return True
+    parsed: List[dict] = []
+    for item in trips:
+        entry = _parse_entry(item)
+        if entry is None:
+            _LOGGER.warning("trip_count: dropping malformed trip entry: %r", item)
+        else:
+            parsed.append(entry)
+    parsed.sort(key=_start_key)
+    merged: List[dict] = []
+    for trip in parsed:
+        start = _parse_datetime(trip[TRIP_START])
+        raw_end = trip[TRIP_END]
+        end = _parse_datetime(raw_end) if raw_end is not None else None
+        if start.date() > now.date():
+            _LOGGER.warning(
+                "trip_count: dropping future-dated trip starting %s", trip[TRIP_START]
+            )
+            continue
+        if end is not None and end > now:
+            _LOGGER.warning(
+                "trip_count: clamping trip end %s to now", trip[TRIP_END]
+            )
+            trip[TRIP_END] = now.isoformat()
+            end = now
+        if not merged:
+            merged.append(trip)
+            continue
+        last = merged[-1]
+        last_end = _parse_datetime(last[TRIP_END])
+        if last_end is None:
+            # The open trip covers through today; later past-dated segments
+            # are subsumed by it.
+            if start.date() <= now.date():
+                _LOGGER.warning(
+                    "trip_count: dropping segment after open trip: %s",
+                    trip[TRIP_START],
+                )
+                continue
+            merged.append(trip)
+            continue
+        if start.date() <= last_end.date():
+            _LOGGER.warning(
+                "trip_count: merging overlapping trip segments at %s",
+                trip[TRIP_START],
+            )
+            last[TRIP_END] = trip[TRIP_END]
+            continue
+        merged.append(trip)
+    changed = merged != trips
+    data[DATA_TRIPS] = merged
+    return changed
+
+
+def _segment_bounds(
+    trip: dict, now: datetime
+) -> Optional[Tuple[datetime, datetime]]:
+    """Return the (start, end) bounds of a segment; open segments end at now."""
+    start = _parse_datetime(trip.get(TRIP_START))
+    if start is None:
+        return None
+    raw_end = trip.get(TRIP_END)
+    if raw_end is None:
+        return start, now
+    end = _parse_datetime(raw_end)
+    if end is None:
+        return None
+    return start, end
+
+
+def iter_marked_dates(trips: List[dict], now: datetime) -> Iterable[date]:
+    """Yield each calendar day covered by any segment, deduplicated."""
+    seen: Set[date] = set()
+    for trip in trips:
+        bounds = _segment_bounds(trip, now)
+        if bounds is None:
+            continue
+        current = bounds[0].date()
+        last = bounds[1].date()
+        while current <= last:
+            if current not in seen:
+                seen.add(current)
+                yield current
+            current += timedelta(days=1)
+
+
+def days_by_year(data: dict, now: datetime) -> Dict[int, int]:
+    """Return the number of marked days per year, derived at read time."""
     counts: Dict[int, int] = {}
-    for crossing in iter_crossings(start, end, boundary_hour):
-        counts[crossing.year] = counts.get(crossing.year, 0) + 1
+    for day in iter_marked_dates(data.get(DATA_TRIPS, []), now):
+        counts[day.year] = counts.get(day.year, 0) + 1
     return counts
 
 
-def reconcile_days(data: dict, now: datetime, boundary_hour: int) -> int:
-    """Count day boundaries not yet counted for the current trip.
+def days_by_month(data: dict, now: datetime, year: int) -> Dict[int, int]:
+    """Return the number of marked days per month of the given year."""
+    counts: Dict[int, int] = {}
+    for day in iter_marked_dates(data.get(DATA_TRIPS, []), now):
+        if day.year == year:
+            counts[day.month] = counts.get(day.month, 0) + 1
+    return counts
 
-    Returns the number of newly counted days.
-    """
-    trip_start = data.get(DATA_TRIP_START)
-    if trip_start is None:
+
+def trip_count(data: dict) -> int:
+    """Return the total number of recorded trips."""
+    return len(data.get(DATA_TRIPS, []))
+
+
+def trips_per_year(data: dict) -> Dict[int, int]:
+    """Return the number of trips started in each year."""
+    counts: Dict[int, int] = {}
+    for trip in data.get(DATA_TRIPS, []):
+        start = _parse_datetime(trip.get(TRIP_START))
+        if start is not None:
+            counts[start.year] = counts.get(start.year, 0) + 1
+    return counts
+
+
+def trip_day_count(trip: dict, now: datetime) -> int:
+    """Return the number of days covered by a single segment."""
+    bounds = _segment_bounds(trip, now)
+    if bounds is None:
         return 0
-    started = _parse_datetime(trip_start)
-    if started is None:
-        return 0
-
-    range_start = started
-    last = data.get(DATA_LAST_COUNTED)
-    if last is not None:
-        last_date = _parse_date(last)
-        if last_date is not None:
-            range_start = datetime.combine(last_date, time.max, tzinfo=started.tzinfo)
-
-    counts = count_days_by_year(range_start, now, boundary_hour)
-    for year, amount in counts.items():
-        days = data.setdefault(DATA_DAYS, {})
-        days[str(year)] = days.get(str(year), 0) + amount
-
-    latest = None
-    for crossing in iter_crossings(started, now, boundary_hour):
-        latest = crossing
-    if latest is not None:
-        data[DATA_LAST_COUNTED] = latest.date().isoformat()
-
-    return sum(counts.values())
+    return (bounds[1].date() - bounds[0].date()).days + 1
 
 
-def add_elapsed_hours(daily: Dict[str, float], start: datetime, end: datetime) -> None:
-    """Add the elapsed hours between start and end to per-day buckets."""
-    if end <= start:
-        return
-    current = start
-    tzinfo = start.tzinfo
-    while current < end:
-        next_day_start = datetime.combine(
-            current.date() + timedelta(days=1), time.min, tzinfo=tzinfo
+def longest_trip(data: dict, now: datetime) -> Optional[dict]:
+    """Return the segment covering the most days, or None."""
+    best: Optional[dict] = None
+    best_days = 0
+    for trip in data.get(DATA_TRIPS, []):
+        days = trip_day_count(trip, now)
+        if days > best_days:
+            best_days = days
+            best = trip
+    return best
+
+
+def open_trip(data: dict) -> Optional[dict]:
+    """Return the currently open segment, or None."""
+    for trip in data.get(DATA_TRIPS, []):
+        if trip.get(TRIP_END) is None:
+            return trip
+    return None
+
+
+def current_trip_day_n(data: dict, now: datetime) -> Optional[int]:
+    """Return the 1-based day number of the open trip, or None."""
+    trip = open_trip(data)
+    if trip is None:
+        return None
+    start = _parse_datetime(trip.get(TRIP_START))
+    if start is None:
+        return None
+    return (now.date() - start.date()).days + 1
+
+
+def start_open_trip(data: dict, now: datetime) -> bool:
+    """Open a new trip segment. Return False if one is already open."""
+    if open_trip(data) is not None:
+        return False
+    data.setdefault(DATA_TRIPS, []).append(
+        {TRIP_START: now.isoformat(), TRIP_END: None}
+    )
+    return True
+
+
+def close_open_trip(data: dict, now: datetime) -> bool:
+    """Close the open segment. Return False if no segment is open."""
+    trip = open_trip(data)
+    if trip is None:
+        return False
+    start = _parse_datetime(trip.get(TRIP_START))
+    if start is not None and now < start:
+        _LOGGER.warning(
+            "trip_count: back time %s before start %s, clamped",
+            now.isoformat(),
+            start.isoformat(),
         )
-        segment_end = min(end, next_day_start)
-        if segment_end > current:
-            key = current.date().isoformat()
-            seconds = (segment_end - current).total_seconds()
-            daily[key] = daily.get(key, 0.0) + seconds / 3600.0
-        current = segment_end
+        now = start
+    trip[TRIP_END] = now.isoformat()
+    return True
 
 
-def snapshot_hours(data: dict, now: datetime) -> float:
-    """Accumulate hours since the last snapshot and update the snapshot time.
+def _start_date(trip: dict) -> Optional[date]:
+    """Return the start date of a segment."""
+    start = _parse_datetime(trip.get(TRIP_START))
+    return start.date() if start is not None else None
 
-    Returns the number of hours that were added.
+
+def _end_date(trip: dict) -> Optional[date]:
+    """Return the end date of a closed segment, or None for open segments."""
+    end = _parse_datetime(trip.get(TRIP_END))
+    return end.date() if end is not None else None
+
+
+def mark_day(data: dict, day: date, now: datetime) -> bool:
+    """Mark a calendar day as away (backfill for a missed button press).
+
+    Adjacent segments are extended or merged so that consecutive marked days
+    stay a single trip. Returns True when storage changed.
     """
-    away_since = data.get(DATA_AWAY_SINCE)
-    if away_since is None:
-        return 0.0
-    started = _parse_datetime(away_since)
-    if started is None:
-        data[DATA_AWAY_SINCE] = now.isoformat()
-        return 0.0
-    added = 0.0
-    if now > started:
-        daily = data.setdefault(DATA_DAILY_HOURS, {})
-        add_elapsed_hours(daily, started, now)
-        added = (now - started).total_seconds() / 3600.0
-    data[DATA_AWAY_SINCE] = now.isoformat()
-    return added
+    if day > now.date():
+        raise ValueError("cannot mark a day in the future")
+    trips = data.setdefault(DATA_TRIPS, [])
+    for trip in trips:
+        bounds = _segment_bounds(trip, now)
+        if bounds is not None and bounds[0].date() <= day <= bounds[1].date():
+            return False
+    day_start, day_end = _day_bounds(day, now.tzinfo)
+    prev = None
+    nxt = None
+    for trip in trips:
+        if trip.get(TRIP_END) is not None and _end_date(trip) == day - timedelta(
+            days=1
+        ):
+            prev = trip
+        if _start_date(trip) == day + timedelta(days=1):
+            nxt = trip
+    if prev is not None and nxt is not None:
+        prev[TRIP_END] = nxt[TRIP_END]
+        trips.remove(nxt)
+    elif prev is not None:
+        prev[TRIP_END] = day_end.isoformat()
+    elif nxt is not None:
+        nxt[TRIP_START] = day_start.isoformat()
+    else:
+        trips.append(
+            {TRIP_START: day_start.isoformat(), TRIP_END: day_end.isoformat()}
+        )
+    _sort_trips(trips)
+    return True
 
 
-def prune_daily_hours(
-    daily: Dict[str, float], now: datetime, keep_days: int = KEEP_DAILY_HOURS
-) -> bool:
-    """Remove daily hour buckets older than the retention window.
+def undo_day(data: dict, day: date, now: datetime) -> bool:
+    """Remove the away-day mark for a calendar day.
 
-    Returns True when buckets were removed.
+    Days inside the currently open trip are refused (press back first).
+    Returns True when storage changed, False when the day was not covered by
+    any closed segment.
     """
-    cutoff = now.date() - timedelta(days=keep_days - 1)
-    removed = False
-    for key in list(daily):
-        day = _parse_date(key)
-        if day is not None and day < cutoff:
-            del daily[key]
-            removed = True
-    return removed
-
-
-def total_hours(data: dict, now: datetime) -> float:
-    """Return the total hours away over the retention window."""
-    total = sum(data.get(DATA_DAILY_HOURS, {}).values())
-    away_since = data.get(DATA_AWAY_SINCE)
-    if away_since is not None:
-        started = _parse_datetime(away_since)
-        if started is not None and now > started:
-            total += (now - started).total_seconds() / 3600.0
-    return total
-
-
-def today_hours(data: dict, now: datetime) -> float:
-    """Return the hours away for today."""
-    return float(data.get(DATA_DAILY_HOURS, {}).get(now.date().isoformat(), 0.0))
-
-
-def current_trip_hours(data: dict, now: datetime) -> float:
-    """Return the live hours away for the current trip."""
-    trip_start = data.get(DATA_TRIP_START)
-    if trip_start is None:
-        return 0.0
-    started = _parse_datetime(trip_start)
-    if started is None:
-        return 0.0
-    return max(0.0, (now - started).total_seconds() / 3600.0)
+    if day > now.date():
+        raise ValueError("cannot undo a day in the future")
+    trips = data.setdefault(DATA_TRIPS, [])
+    current = open_trip(data)
+    if current is not None:
+        start = _parse_datetime(current[TRIP_START])
+        if start is not None and start.date() <= day <= now.date():
+            raise ValueError("day is inside the currently open trip")
+    changed = False
+    for trip in list(trips):
+        start = _parse_datetime(trip.get(TRIP_START))
+        end = _parse_datetime(trip.get(TRIP_END))
+        if start is None or end is None or not start.date() <= day <= end.date():
+            continue
+        if start.date() == end.date():
+            trips.remove(trip)
+        elif start.date() == day:
+            trip[TRIP_START] = _day_bounds(
+                day + timedelta(days=1), start.tzinfo
+            )[0].isoformat()
+        elif end.date() == day:
+            trip[TRIP_END] = _day_bounds(
+                day - timedelta(days=1), end.tzinfo
+            )[1].isoformat()
+        else:
+            trip[TRIP_END] = _day_bounds(
+                day - timedelta(days=1), end.tzinfo
+            )[1].isoformat()
+            trips.append(
+                {
+                    TRIP_START: _day_bounds(
+                        day + timedelta(days=1), start.tzinfo
+                    )[0].isoformat(),
+                    TRIP_END: end.isoformat(),
+                }
+            )
+        changed = True
+    if changed:
+        _sort_trips(trips)
+    return changed
