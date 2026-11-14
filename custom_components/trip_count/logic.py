@@ -139,9 +139,7 @@ def normalize_trips(data: dict, now: datetime) -> bool:
             )
             continue
         if end is not None and end > now:
-            _LOGGER.warning(
-                "trip_count: clamping trip end %s to now", trip[TRIP_END]
-            )
+            _LOGGER.warning("trip_count: clamping trip end %s to now", trip[TRIP_END])
             trip[TRIP_END] = now.isoformat()
             end = now
         if not merged:
@@ -177,9 +175,7 @@ def normalize_trips(data: dict, now: datetime) -> bool:
     return changed
 
 
-def _segment_bounds(
-    trip: dict, now: datetime
-) -> Optional[Tuple[datetime, datetime]]:
+def _segment_bounds(trip: dict, now: datetime) -> Optional[Tuple[datetime, datetime]]:
     """Return the (start, end) bounds of a segment; open segments end at now."""
     start = _parse_datetime(trip.get(TRIP_START))
     if start is None:
@@ -353,9 +349,7 @@ def mark_day(data: dict, day: date, now: datetime) -> bool:
     elif nxt is not None:
         nxt[TRIP_START] = day_start.isoformat()
     else:
-        trips.append(
-            {TRIP_START: day_start.isoformat(), TRIP_END: day_end.isoformat()}
-        )
+        trips.append({TRIP_START: day_start.isoformat(), TRIP_END: day_end.isoformat()})
     _sort_trips(trips)
     return True
 
@@ -384,22 +378,22 @@ def undo_day(data: dict, day: date, now: datetime) -> bool:
         if start.date() == end.date():
             trips.remove(trip)
         elif start.date() == day:
-            trip[TRIP_START] = _day_bounds(
-                day + timedelta(days=1), start.tzinfo
-            )[0].isoformat()
+            trip[TRIP_START] = _day_bounds(day + timedelta(days=1), start.tzinfo)[
+                0
+            ].isoformat()
         elif end.date() == day:
-            trip[TRIP_END] = _day_bounds(
-                day - timedelta(days=1), end.tzinfo
-            )[1].isoformat()
+            trip[TRIP_END] = _day_bounds(day - timedelta(days=1), end.tzinfo)[
+                1
+            ].isoformat()
         else:
-            trip[TRIP_END] = _day_bounds(
-                day - timedelta(days=1), end.tzinfo
-            )[1].isoformat()
+            trip[TRIP_END] = _day_bounds(day - timedelta(days=1), end.tzinfo)[
+                1
+            ].isoformat()
             trips.append(
                 {
-                    TRIP_START: _day_bounds(
-                        day + timedelta(days=1), start.tzinfo
-                    )[0].isoformat(),
+                    TRIP_START: _day_bounds(day + timedelta(days=1), start.tzinfo)[
+                        0
+                    ].isoformat(),
                     TRIP_END: end.isoformat(),
                 }
             )

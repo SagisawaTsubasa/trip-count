@@ -5,7 +5,6 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-COMPONENT = ROOT / "custom_components" / "trip_count"
 
 
 def key_paths(obj: dict, prefix: str = "") -> set[str]:
@@ -20,12 +19,21 @@ def key_paths(obj: dict, prefix: str = "") -> set[str]:
     return keys
 
 
-def main() -> int:
-    """Report key-set mismatches; exit non-zero when out of sync."""
-    strings = json.loads((COMPONENT / "strings.json").read_text(encoding="utf-8"))
+def main(root: Path | None = None) -> int:
+    """Report missing files and key-set mismatches; non-zero when out of sync."""
+    component = (root or ROOT) / "custom_components" / "trip_count"
+    strings = json.loads((component / "strings.json").read_text(encoding="utf-8"))
     reference = key_paths(strings)
     failures = 0
-    for path in sorted((COMPONENT / "translations").glob("*.json")):
+    # HA loads translations/<language>.json verbatim (no lower-casing), so
+    # a missing or wrongly-cased file silently yields no translations.
+    required = {"en.json", "zh-Hans.json"}
+    actual = {path.name for path in (component / "translations").glob("*.json")}
+    missing_files = sorted(required - actual)
+    if missing_files:
+        failures += 1
+        print(f"translations: missing required files {missing_files}")
+    for path in sorted((component / "translations").glob("*.json")):
         keys = key_paths(json.loads(path.read_text(encoding="utf-8")))
         missing = sorted(reference - keys)
         extra = sorted(keys - reference)

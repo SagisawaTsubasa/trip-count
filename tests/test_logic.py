@@ -29,9 +29,7 @@ TZ = timezone(timedelta(hours=8))
 
 def dt(year, month, day, hour=0, minute=0, second=0, microsecond=0):
     """Build an aware datetime in the test timezone."""
-    return datetime(
-        year, month, day, hour, minute, second, microsecond, tzinfo=TZ
-    )
+    return datetime(year, month, day, hour, minute, second, microsecond, tzinfo=TZ)
 
 
 def seg(start, end=None):
@@ -162,9 +160,9 @@ def test_undo_day_shrinks_segment_edges():
     assert undo_day(data, date(2026, 8, 24), dt(2026, 8, 26, 22)) is True
     assert data[DATA_TRIPS][0][TRIP_START] == dt(2026, 8, 25, 0).isoformat()
     assert undo_day(data, date(2026, 8, 26), dt(2026, 8, 26, 23)) is True
-    assert data[DATA_TRIPS][0][TRIP_END] == dt(
-        2026, 8, 25, 23, 59, 59, 999999
-    ).isoformat()
+    assert (
+        data[DATA_TRIPS][0][TRIP_END] == dt(2026, 8, 25, 23, 59, 59, 999999).isoformat()
+    )
 
 
 def test_undo_day_splits_middle_day():
