@@ -1,0 +1,126 @@
+<!doctype html>
+<!-- Offline dev harness for the trip_count panel (lovelace-survey /
+     WHA style: stub hass object, no HA, no CDN). Open directly in a
+     browser, or via dev/serve.py for the real static URL mapping. -->
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<title>Trip Count panel — dev harness</title>
+<style>
+  body { margin: 0; height: 100vh; background: #111; }
+</style>
+</head>
+<body>
+<script type="module">
+  const DAY = 24 * 3600 * 1000;
+  const now = new Date();
+  const at = (offsetDays, hour = 0) => {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offsetDays, hour);
+    return d.toISOString();
+  };
+
+  // Segments relative to today: a 6-day closed trip 60 days ago, a
+  // same-day round trip 30 days ago, a single isolated day 40 days ago
+  // (backfill shape), a 9-day closed trip 20..12 days ago and an open
+  // segment started 5 days ago at 09:00 (badge + day_n + open stripes).
+  let trips = [
+    { start: at(-60, 10), end: at(-55, 19) },
+    { start: at(-30, 8), end: at(-30, 20) },
+    { start: at(-40, 0), end: at(-40, 23) },
+    { start: at(-20, 7), end: at(-12, 21) },
+    { start: at(-5, 9), end: null },
+  ];
+
+  const dayOf = (iso) => {
+    const d = new Date(iso);
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  };
+
+  // Mirror of the server payload assembly (web.py _data_payload) at the
+  // fidelity the panel consumes; the authoritative derivation stays in
+  // logic.py and its pytest nails.
+  function payload() {
+    const segs = trips.map((t) => ({ start: new Date(t.start), end: t.end ? new Date(t.end) : null }));
+    const years = {};
+    const months = {};
+    const perYear = {};
+    for (const s of segs) {
+      const y = s.start.getFullYear();
+      perYear[y] = (perYear[y] || 0) + 1;
+      const end = s.end || now;
+      for (let d = new Date(dayOf(s.start.toISOString())); d <= dayOf(end.toISOString()); d.setDate(d.getDate() + 1)) {
+        const yy = d.getFullYear();
+        years[yy] = (years[yy] || 0) + 1;
+        months[yy] = months[yy] || {};
+        months[yy][d.getMonth() + 1] = (months[yy][d.getMonth() + 1] || 0) + 1;
+      }
+    }
+    let longest = null;
+    for (const s of segs) {
+      const days = Math.round((dayOf((s.end || now).toISOString()) - dayOf(s.start.toISOString())) / DAY) + 1;
+      if (!longest || days > longest.days) {
+        longest = { start: s.start.toISOString(), end: s.end ? s.end.toISOString() : null, days };
+      }
+    }
+    const open = trips.find((t) => t.end === null) || null;
+    const dayN = open ? Math.round((dayOf(now.toISOString()) - dayOf(open.start)) / DAY) + 1 : null;
+    return {
+      ok: true,
+      now: now.toISOString(),
+      trips: [...trips],
+      cleanable: false,
+      cleanable_until: null,
+      years,
+      months,
+      trips_per_year: perYear,
+      trip_count: trips.length,
+      longest,
+      open_trip: open,
+      day_n: dayN,
+    };
+  }
+
+  const json = (data, status = 200) =>
+    new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
+
+  const mockHass = {
+    language: "zh-Hans",
+    async fetchWithAuth(url, opts = {}) {
+      const path = new URL(url, location.href).pathname;
+      if (path === "/api/trip_count/data") return json(payload());
+      if (path === "/api/trip_count/mark_day" && opts.method === "POST") {
+        const body = JSON.parse(opts.body);
+        trips.push({ start: body.date + "T00:00:00" + "", end: body.date + "T23:59:59" });
+        trips.sort((a, b) => a.start.localeCompare(b.start));
+        return json(payload());
+      }
+      if (path === "/api/trip_count/undo_day" && opts.method === "POST") {
+        const body = JSON.parse(opts.body);
+        const target = dayOf(body.date + "T00:00:00");
+        const hit = trips.find((t) => {
+          const s = dayOf(t.start);
+          const e = dayOf(t.end || now.toISOString());
+          return target >= s && target <= e;
+        });
+        if (hit && hit.end === null) {
+          return json({ ok: false, error_key: "undo_day_in_open_trip" }, 400);
+        }
+        if (hit) {
+          trips = trips.filter((t) => t !== hit);
+          return json(payload());
+        }
+        return json({ ok: false, error: "undo_day matched no marked day" }, 400);
+      }
+      return json({ ok: false, error: "mock 未实现: " + path }, 404);
+    },
+  };
+
+  await import("../custom_components/trip_count/static/panel.js");
+  const el = document.createElement("trip-count-page");
+  el.hass = mockHass;
+  document.body.appendChild(el);
+  // simulate HA's periodic hass updates
+  setInterval(() => { el.hass = { ...mockHass }; }, 3000);
+</script>
+</body>
+</html>

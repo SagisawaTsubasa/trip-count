@@ -55,7 +55,25 @@ class StubEntry:
 def make_hass(tmp_path):
     """Build a bare HomeAssistant rooted at tmp_path inside a running loop."""
     (tmp_path / STORAGE_DIR).mkdir(exist_ok=True)
-    return HomeAssistant(str(tmp_path))
+    hass = HomeAssistant(str(tmp_path))
+
+    # A bare HomeAssistant has no http component (hass.http is None);
+    # async_setup_entry registers the web layer, so record what it asks
+    # the (absent) http app to do instead of letting it crash on None.
+    class _StubHttp:
+        def __init__(self) -> None:
+            self.views = []
+
+        def register_view(self, view) -> None:
+            """Match http.register_view(view)."""
+            self.views.append(view)
+
+        async def async_register_static_paths(self, configs) -> None:
+            """Match http.async_register_static_paths(configs)."""
+            return None
+
+    hass.http = _StubHttp()
+    return hass
 
 
 def test_initialize_repairs_naive_storage(tmp_path):

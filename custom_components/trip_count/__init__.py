@@ -16,6 +16,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import Store
 
+from . import web as web_mod
 from .const import (
     CLEANABLE_RESET_HOURS,
     CONF_CLEANABLE_RESET,
@@ -387,6 +388,10 @@ def _async_teardown_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     ):
         hass.services.async_remove(DOMAIN, service)
     hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
+    if not hass.data.get(DOMAIN):
+        # Last entry gone: unregister the hub page (views/static paths
+        # stay for the rest of the HA run, guarded by web.py flags).
+        web_mod.async_unload_web(hass)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -407,6 +412,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # cleanable_reset takes effect without a restart. async_on_unload removes
     # the listener again, so repeated setups cannot stack duplicate listeners.
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
+    # REST views + static assets + FumihaHub shell page (idempotent per
+    # HA run via web.py flags; teardown in _async_teardown_entry).
+    await web_mod.async_setup_web(hass)
     return True
 
 
