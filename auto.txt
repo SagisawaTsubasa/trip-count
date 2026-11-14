@@ -1,0 +1,188 @@
+alias: 离家自动化
+description: ""
+triggers:
+  - trigger: state
+    entity_id:
+      - sensor.ainice_cn_918901278_bt_online_status_p_4_1
+    from:
+      - 设备群 - 在线
+    to:
+      - 设备群 - 离线
+    id: 离家
+  - trigger: state
+    entity_id:
+      - sensor.ainice_cn_918901278_bt_online_status_p_4_1
+    from:
+      - 设备群 - 离线
+    to:
+      - 设备群 - 在线
+    id: 回家
+  - trigger: state
+    entity_id:
+      - timer.chi_jia_xiao_shi_ji
+    from:
+      - active
+    to:
+      - idle
+conditions: []
+actions:
+  - parallel:
+      - alias: 凌晨不在确认
+        if:
+          - condition: and
+            conditions:
+              - condition: state
+                entity_id: sensor.ainice_cn_918901278_bt_online_status_p_4_1
+                state:
+                  - 设备群 - 离线
+              - condition: time
+                after: "06:00:00"
+                before: "08:00:00"
+        then:
+          - sequence:
+              - action: input_boolean.turn_off
+                metadata: {}
+                data: {}
+                target:
+                  entity_id: input_boolean.chu_chai_que_ren
+              - delay:
+                  hours: 0
+                  minutes: 1
+                  seconds: 0
+                  milliseconds: 0
+              - action: input_boolean.turn_on
+                metadata: {}
+                data: {}
+                target:
+                  entity_id: input_boolean.chu_chai_que_ren
+      - choose:
+          - conditions:
+              - condition: or
+                conditions:
+                  - condition: trigger
+                    id:
+                      - 离家
+                  - condition: state
+                    entity_id: sensor.ainice_cn_918901278_bt_online_status_p_4_1
+                    state:
+                      - 设备群 - 离线
+            sequence:
+              - action: timer.start
+                metadata: {}
+                target:
+                  entity_id: timer.chi_jia_xiao_shi_ji
+                data: {}
+              - action: counter.increment
+                metadata: {}
+                target:
+                  entity_id: counter.chi_jia_xiao_shi_shu
+                data: {}
+            alias: 基础离家计时
+          - conditions:
+              - condition: trigger
+                id:
+                  - 回家
+            sequence:
+              - action: timer.cancel
+                metadata: {}
+                target:
+                  entity_id: timer.chi_jia_xiao_shi_ji
+                data: {}
+              - action: counter.reset
+                metadata: {}
+                target:
+                  entity_id: counter.chi_jia_xiao_shi_shu
+                data: {}
+              - action: input_boolean.turn_off
+                metadata: {}
+                target:
+                  entity_id: input_boolean.chu_chai_que_ren
+                data: {}
+            alias: 回家状态重置
+      - alias: 已清扫重置
+        if:
+          - condition: trigger
+            id:
+              - 离家
+        then:
+          - action: input_boolean.turn_off
+            metadata: {}
+            target:
+              entity_id: input_boolean.yi_qing_sao
+            data: {}
+        else:
+          - if:
+              - condition: state
+                entity_id: input_boolean.yi_qing_sao
+                state:
+                  - "on"
+                for:
+                  hours: 48
+                  minutes: 0
+                  seconds: 0
+            then:
+              - action: input_boolean.turn_off
+                metadata: {}
+                target:
+                  entity_id: input_boolean.yi_qing_sao
+                data: {}
+            alias: 多日重置
+      - alias: 离家关设备
+        if:
+          - condition: trigger
+            id:
+              - 离家
+        then:
+          - action: fan.turn_off
+            metadata: {}
+            target:
+              entity_id: fan.dmaker_cn_733483189_p45_s_2_fan
+            data: {}
+          - action: climate.turn_off
+            metadata: {}
+            target:
+              entity_id:
+                - climate.xiaomi_cn_2007344013_ma7s
+                - climate.xiaomi_cn_683008541_ma8
+            data: {}
+          - action: fan.set_percentage
+            metadata: {}
+            target:
+              entity_id: fan.mate_cn_958152175_a1_s_2_air_fresh
+            data:
+              percentage: 20
+          - if:
+              - condition: state
+                entity_id: input_boolean.chu_chai_que_ren
+                state:
+                  - "on"
+                for:
+                  hours: 1
+                  minutes: 0
+                  seconds: 0
+            then:
+              - action: climate.turn_off
+                metadata: {}
+                target:
+                  entity_id: climate.xiaomi_cn_963370959_h46h00
+                data: {}
+            enabled: false
+          - action: input_boolean.turn_off
+            metadata: {}
+            target:
+              entity_id: input_boolean.shui_jue
+            data: {}
+          - action: light.turn_off
+            metadata: {}
+            target:
+              area_id:
+                - chu_fang
+                - wo_shi
+                - men_ting
+                - gong_zuo_shi
+                - ke_ting
+                - wei_sheng_jian
+                - shu_fang
+            data: {}
+mode: queued
+max: 10

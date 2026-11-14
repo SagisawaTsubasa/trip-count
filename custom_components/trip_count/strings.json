@@ -1,0 +1,54 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "出差天数统计",
+        "description": "选择用于判断“不在家”的实体,并填写对应的“不在家”状态值。每次跨过计天边界时刻仍不在家时,当年天数 +1。",
+        "data": {
+          "entity_id": "监测实体",
+          "away_states": "不在家状态值(多个用逗号分隔)",
+          "boundary_hour": "计天边界时刻"
+        },
+        "data_description": {
+          "away_states": "例如:设备群 - 离线",
+          "boundary_hour": "每天到达该时刻仍在外,则离家天数 +1。默认 0 表示午夜。"
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "已配置,可在“选项”中修改监测实体。"
+    },
+    "error": {
+      "empty_away_states": "至少需要一个不在家状态值。"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "出差天数统计选项",
+        "menu_options": {
+          "config": "监测设置",
+          "correct": "数据修正"
+        }
+      },
+      "config": {
+        "title": "监测设置",
+        "description": "修改监测实体、不在家状态值、计天边界时刻,以及可清扫开关的 48 小时自动重置。",
+        "data": {
+          "entity_id": "监测实体",
+          "away_states": "不在家状态值(多个用逗号分隔)",
+          "boundary_hour": "计天边界时刻",
+          "cleanable_reset": "可清扫开关 48 小时自动重置"
+        }
+      },
+      "correct": {
+        "title": "数据修正",
+        "description": "直接设置指定年份的离家天数,用于补录丢失的记录。",
+        "data": {
+          "year": "年份",
+          "days": "该年离家天数"
+        }
+      }
+    }
+  }
+}

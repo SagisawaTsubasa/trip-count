@@ -1,0 +1,56 @@
+alias: 离家自动化 v2
+description: "由 trip_count 集成负责计数,本自动化只处理离家/回家时的设备联动"
+triggers:
+  - trigger: state
+    entity_id:
+      - binary_sensor.trip_count_away
+    to:
+      - "on"
+    id: 离家
+  - trigger: state
+    entity_id:
+      - binary_sensor.trip_count_away
+    to:
+      - "off"
+    id: 回家
+conditions: []
+actions:
+  - choose:
+      - conditions:
+          - condition: trigger
+            id:
+              - 离家
+        sequence:
+          - action: fan.turn_off
+            target:
+              entity_id: fan.dmaker_cn_733483189_p45_s_2_fan
+          - action: climate.turn_off
+            target:
+              entity_id:
+                - climate.xiaomi_cn_2007344013_ma7s
+                - climate.xiaomi_cn_683008541_ma8
+          - action: fan.set_percentage
+            target:
+              entity_id: fan.mate_cn_958152175_a1_s_2_air_fresh
+            data:
+              percentage: 20
+          - action: input_boolean.turn_off
+            target:
+              entity_id: input_boolean.shui_jue
+          - action: light.turn_off
+            target:
+              area_id:
+                - chu_fang
+                - wo_shi
+                - men_ting
+                - gong_zuo_shi
+                - ke_ting
+                - wei_sheng_jian
+                - shu_fang
+      - conditions:
+          - condition: trigger
+            id:
+              - 回家
+        sequence: []
+mode: queued
+max: 10
