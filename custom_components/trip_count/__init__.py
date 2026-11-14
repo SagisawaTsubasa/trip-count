@@ -1,5 +1,6 @@
 """Support for tracking business trip segments."""
 
+import asyncio
 import logging
 from datetime import date, timedelta
 from typing import Any, Callable, Dict, List, Optional, Set
@@ -31,6 +32,8 @@ from .const import (
     UPDATE_INTERVAL,
 )
 from .logic import (
+    FutureDayError,
+    OpenTripDayError,
     close_open_trip,
     days_by_year,
     mark_day,
@@ -55,6 +58,8 @@ class TripCountData:
         )
         self.cleanable_reset = DEFAULT_CLEANABLE_RESET
         self._dirty = False
+        # Serializes _persist callers (services, periodic tick, shutdown).
+        self._persist_lock = asyncio.Lock()
         self._entities: Set[Any] = set()
         self._sensor_add: Optional[Callable[[List[int]], None]] = None
         self._sensor_years: Set[int] = set()
@@ -63,7 +68,19 @@ class TripCountData:
     async def async_initialize(self) -> None:
         """Load persisted data, repair bad segments and start listeners."""
         loaded = await self.store.async_load()
-        self.data = loaded if isinstance(loaded, dict) else {}
+        if loaded is None:
+            # Missing file, an empty file, or a corrupt file that HA core
+            # already quarantined as *.corrupt with an ERROR log and a
+            # repairs issue.
+            self.data = {}
+        elif not isinstance(loaded, dict):
+            _LOGGER.warning(
+                "trip_count: stored payload is %s, resetting to empty",
+                type(loaded).__name__,
+            )
+            self.data = {}
+        else:
+            self.data = loaded
         # Single defense point for bad stored segments (drops, merges and
         # clamps happen inside normalize_trips, which logs every repair).
         if normalize_trips(self.data, dt_util.now()):
@@ -79,6 +96,10 @@ class TripCountData:
         self._unsub_interval = async_track_time_interval(
             self.hass, self._periodic, timedelta(seconds=UPDATE_INTERVAL)
         )
+        # Pair the timer with the entry lifecycle: HA core runs on_unload
+        # callbacks both on unload and on a failed setup. Cancelling the
+        # interval twice is safe (async_shutdown also clears the attribute).
+        self.entry.async_on_unload(self._unsub_interval)
         self._maybe_add_year_sensors()
         await self._persist()
 
@@ -100,7 +121,21 @@ class TripCountData:
         if not until:
             return False
         parsed = dt_util.parse_datetime(until)
-        if parsed is not None and now >= parsed:
+        if parsed is None:
+            _LOGGER.warning(
+                "trip_count: unparseable cleanable_until %r, auto reset disabled",
+                until,
+            )
+            return False
+        if parsed.tzinfo is None:
+            # parse_datetime keeps naive input naive; attach the configured
+            # timezone so the comparison below cannot raise TypeError.
+            _LOGGER.warning(
+                "trip_count: naive cleanable_until %r, assuming local timezone",
+                until,
+            )
+            parsed = dt_util.as_local(parsed)
+        if now >= parsed:
             self._set_cleanable_value(False)
             return True
         return False
@@ -151,19 +186,31 @@ class TripCountData:
         """Mark a calendar day as away."""
         try:
             changed = mark_day(self.data, day, dt_util.now())
-        except ValueError as err:
-            raise ServiceValidationError(str(err)) from err
+        except FutureDayError as err:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="mark_day_future"
+            ) from err
         if changed:
             self._dirty = True
             await self._persist()
             self._update_entities()
+        else:
+            # Symmetric with undo_day's no-op warning: the service call
+            # "succeeds" either way, so this log is the only trace.
+            _LOGGER.info("trip_count: mark_day %s already marked, no change", day)
 
     async def async_undo_day(self, day: date) -> None:
         """Remove the away mark for a calendar day."""
         try:
             changed = undo_day(self.data, day, dt_util.now())
-        except ValueError as err:
-            raise ServiceValidationError(str(err)) from err
+        except FutureDayError as err:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="undo_day_future"
+            ) from err
+        except OpenTripDayError as err:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="undo_day_in_open_trip"
+            ) from err
         if changed:
             self._dirty = True
             await self._persist()
@@ -175,8 +222,18 @@ class TripCountData:
         """Save the runtime data when something changed."""
         if not self._dirty:
             return
-        self._dirty = False
-        await self.store.async_save(self.data)
+        async with self._persist_lock:
+            if not self._dirty:
+                # A concurrent persist flushed the flag while we waited.
+                return
+            try:
+                await self.store.async_save(self.data)
+            except Exception:
+                # Keep the dirty flag so the next change retries instead of
+                # silently losing this version.
+                _LOGGER.exception("trip_count: failed to persist data")
+                return
+            self._dirty = False
 
     def _update_entities(self) -> None:
         """Push current values to all registered entities."""
@@ -260,31 +317,55 @@ def _register_services(hass: HomeAssistant, manager: TripCountData) -> None:
     )
 
 
+async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Reload the entry when it is updated so new options take effect."""
+    await hass.config_entries.async_reload(entry.entry_id)
+
+
+@callback
+def _async_teardown_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Remove services and runtime data (paired with _register_services).
+
+    Registered on the entry in async_setup_entry: HA core runs on_unload
+    callbacks on a normal unload and on a failed setup, so services and the
+    hass.data slot never leak across a setup retry.
+    """
+    for service in (
+        SERVICE_DEPART,
+        SERVICE_BACK,
+        SERVICE_MARK_DAY,
+        SERVICE_UNDO_DAY,
+    ):
+        hass.services.async_remove(DOMAIN, service)
+    hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up trip_count from a config entry."""
+    # A retry after a platform failure re-runs setup without an unload in
+    # between; shut the stale manager down first so its timer cannot keep
+    # writing stale snapshots to .storage alongside the new one.
+    stale = hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
+    if stale is not None:
+        await stale.async_shutdown()
     manager = TripCountData(hass, entry)
     await manager.async_initialize()
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = manager
     _register_services(hass, manager)
+    entry.async_on_unload(lambda: _async_teardown_entry(hass, entry))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    # Options are only read at setup time; reload on updates so a changed
+    # cleanable_reset takes effect without a restart. async_on_unload removes
+    # the listener again, so repeated setups cannot stack duplicate listeners.
+    entry.async_on_unload(entry.add_update_listener(_async_update_listener))
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Unload a config entry."""
+    """Unload a config entry (services and hass.data are cleaned by on_unload)."""
     manager = hass.data[DOMAIN][entry.entry_id]
     await manager.async_shutdown()
-    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-    if unload_ok:
-        for service in (
-            SERVICE_DEPART,
-            SERVICE_BACK,
-            SERVICE_MARK_DAY,
-            SERVICE_UNDO_DAY,
-        ):
-            hass.services.async_remove(DOMAIN, service)
-        hass.data[DOMAIN].pop(entry.entry_id, None)
-    return unload_ok
+    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:

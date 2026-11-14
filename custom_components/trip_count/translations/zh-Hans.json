@@ -10,6 +10,17 @@
       "already_configured": "已配置,可在“选项”中修改设置。"
     }
   },
+  "exceptions": {
+    "mark_day_future": {
+      "message": "不能补录未来的日期。"
+    },
+    "undo_day_future": {
+      "message": "不能撤销未来的日期。"
+    },
+    "undo_day_in_open_trip": {
+      "message": "该日期在正在进行的出差段内，请先按「回家」闭段再撤销。"
+    }
+  },
   "options": {
     "step": {
       "init": {
