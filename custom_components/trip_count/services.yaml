@@ -1,0 +1,26 @@
+depart:
+  name: 出门（开段）
+  description: 记录一次出差开始（开段）。已在出差中时忽略本次调用。
+back:
+  name: 回家（闭段）
+  description: 结束当前出差段（闭段）。没有进行中的出差时忽略本次调用。
+mark_day:
+  name: 补录出差天
+  description: 把指定日期补录为出差天。相邻的出差段会自动合并为同一次出差。
+  fields:
+    date:
+      name: 日期
+      description: 要补录的日期（不能晚于今天）。
+      required: true
+      selector:
+        date: {}
+undo_day:
+  name: 撤销出差天
+  description: 撤销指定日期的出差标记（把该天从出差段中移除）。该天处在进行中的出差段内时会被拒绝，请先按「回家」闭段。
+  fields:
+    date:
+      name: 日期
+      description: 要撤销的日期。
+      required: true
+      selector:
+        date: {}
