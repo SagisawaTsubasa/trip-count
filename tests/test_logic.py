@@ -1,6 +1,7 @@
 """Unit tests for the segment model logic of the trip_count integration."""
 
 from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import pytest
 from logic import (
@@ -23,7 +24,6 @@ from logic import (
     trips_per_year,
     undo_day,
 )
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 TZ = timezone(timedelta(hours=8))
 
@@ -418,3 +418,49 @@ def test_day_validation_errors_are_typed():
             date(2026, 8, 26),
             dt(2026, 8, 26, 8),
         )
+
+
+def test_normalize_drops_future_start_open_segment():
+    """An OPEN segment starting later today is dropped by normalize.
+
+    Nail for R4 #1 (F-508): the legacy guards only covered closed
+    segments, so a future-start open segment survived normalize, counted
+    today as an away day and turned the trip binary sensor on.
+    """
+    now = dt(2026, 8, 31, 10)
+    data = {DATA_TRIPS: [seg(dt(2026, 8, 31, 23))]}
+    assert normalize_trips(data, now) is True
+    assert data[DATA_TRIPS] == []
+    assert days_by_year(data, now) == {}
+    assert open_trip(data) is None
+
+
+def test_undo_day_dst_start_edge_uses_configured_zone():
+    """undo_day on the START day of a DST-straddling segment stays exact.
+
+    Nail for R4 #3 (F-510): the DST nail only covered the split branch.
+    With the stored fixed offset (-04:00) the rewritten start used to
+    become 11-02T00:00-04:00 == 11-01 23:00 local NY, leaving the undone
+    day's last hour still covered.
+    """
+    try:
+        ny = ZoneInfo("America/New_York")
+    except ZoneInfoNotFoundError:
+        pytest.skip("tz database not available")
+    now = datetime(2026, 11, 4, 12, 0, tzinfo=ny)
+    data = {
+        DATA_TRIPS: [
+            {
+                TRIP_START: "2026-10-30T09:00:00-04:00",
+                TRIP_END: "2026-11-03T18:00:00-05:00",
+            }
+        ]
+    }
+    assert undo_day(data, date(2026, 11, 1), now) is True
+    # No remaining segment may intersect NY-local 11-01 [00:00, 24:00).
+    day_start = datetime(2026, 11, 1, 0, 0, tzinfo=ny)
+    day_end = datetime(2026, 11, 2, 0, 0, tzinfo=ny)
+    for trip in data[DATA_TRIPS]:
+        seg_start = datetime.fromisoformat(trip[TRIP_START])
+        seg_end = datetime.fromisoformat(trip[TRIP_END])
+        assert seg_start >= day_end or seg_end <= day_start, trip

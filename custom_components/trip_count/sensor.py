@@ -1,6 +1,6 @@
 """Sensors for the trip_count integration."""
 
-from typing import TYPE_CHECKING, Any, Dict, List
+from typing import TYPE_CHECKING, Any
 
 import homeassistant.util.dt as dt_util
 from homeassistant.components.sensor import SensorEntity, SensorStateClass
@@ -48,7 +48,7 @@ class TripCountYearSensor(TripCountEntity, SensorEntity):
         return days_by_year(self._manager.data, dt_util.now()).get(self._year, 0)
 
     @property
-    def extra_state_attributes(self) -> Dict[str, Any]:
+    def extra_state_attributes(self) -> dict[str, Any]:
         """Return additional state attributes."""
         return {"years": days_by_year(self._manager.data, dt_util.now())}
 
@@ -73,7 +73,7 @@ class TripCountMonthSensor(TripCountEntity, SensorEntity):
         return days_by_month(self._manager.data, now, now.year).get(now.month, 0)
 
     @property
-    def extra_state_attributes(self) -> Dict[str, Any]:
+    def extra_state_attributes(self) -> dict[str, Any]:
         """Return the monthly breakdown of the current year."""
         now = dt_util.now()
         months = days_by_month(self._manager.data, now, now.year)
@@ -104,7 +104,7 @@ class TripCountTripsSensor(TripCountEntity, SensorEntity):
         return trip_count(self._manager.data)
 
     @property
-    def extra_state_attributes(self) -> Dict[str, Any]:
+    def extra_state_attributes(self) -> dict[str, Any]:
         """Return the per-year trip counts."""
         return {"years": trips_per_year(self._manager.data)}
 
@@ -114,7 +114,10 @@ class TripCountLongestSensor(TripCountEntity, SensorEntity):
 
     _attr_icon = "mdi:calendar-expand-horizontal"
     _attr_native_unit_of_measurement = "d"
-    _attr_state_class = SensorStateClass.TOTAL
+    # The longest trip can shrink again via undo_day, so it is a gauge,
+    # not a monotonic total: TOTAL would make the statistics engine treat
+    # every decrease as a meter reset and sum the running maxima.
+    _attr_state_class = SensorStateClass.MEASUREMENT
     _attr_translation_key = "longest_trip"
 
     def __init__(self, manager: "TripCountData") -> None:
@@ -132,7 +135,7 @@ class TripCountLongestSensor(TripCountEntity, SensorEntity):
         return trip_day_count(trip, now)
 
     @property
-    def extra_state_attributes(self) -> Dict[str, Any]:
+    def extra_state_attributes(self) -> dict[str, Any]:
         """Return the start and end of the longest trip."""
         now = dt_util.now()
         trip = longest_trip(self._manager.data, now)
@@ -152,7 +155,7 @@ async def async_setup_entry(
     years = set(days_by_year(manager.data, now))
     years.add(now.year)
 
-    def add_year_sensors(new_years: List[int]) -> None:
+    def add_year_sensors(new_years: list[int]) -> None:
         """Add sensors for newly seen years."""
         async_add_entities([TripCountYearSensor(manager, year) for year in new_years])
 

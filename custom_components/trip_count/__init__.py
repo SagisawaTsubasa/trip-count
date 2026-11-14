@@ -2,8 +2,9 @@
 
 import asyncio
 import logging
+from collections.abc import Callable
 from datetime import date, timedelta
-from typing import Any, Callable, Dict, List, Optional, Set
+from typing import Any
 
 import voluptuous as vol
 
@@ -45,7 +46,7 @@ from .logic import (
 _LOGGER = logging.getLogger(__name__)
 
 
-class _TripCountStore(Store[Dict[str, Any]]):
+class _TripCountStore(Store[dict[str, Any]]):
     """Store with an explicit no-migration policy.
 
     This integration debuted at STORAGE_VERSION 2 and has no migration
@@ -55,8 +56,8 @@ class _TripCountStore(Store[Dict[str, Any]]):
     """
 
     async def _async_migrate_func(
-        self, old_major_version: int, old_minor_version: int, old_data: Dict[str, Any]
-    ) -> Dict[str, Any]:
+        self, old_major_version: int, old_minor_version: int, old_data: dict[str, Any]
+    ) -> dict[str, Any]:
         """Refuse major-version mismatches (no-migration policy).
 
         HA core (2026.1 storage.py) re-raises NotImplementedError when
@@ -87,7 +88,7 @@ class TripCountData:
         """Initialize the runtime data manager."""
         self.hass = hass
         self.entry = entry
-        self.data: Dict[str, Any] = {}
+        self.data: dict[str, Any] = {}
         self.store = _TripCountStore(
             hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}"
         )
@@ -95,10 +96,10 @@ class TripCountData:
         self._dirty = False
         # Serializes _persist callers (services, periodic tick, shutdown).
         self._persist_lock = asyncio.Lock()
-        self._entities: Set[Any] = set()
-        self._sensor_add: Optional[Callable[[List[int]], None]] = None
-        self._sensor_years: Set[int] = set()
-        self._unsub_interval: Optional[Callable[[], None]] = None
+        self._entities: set[Any] = set()
+        self._sensor_add: Callable[[list[int]], None] | None = None
+        self._sensor_years: set[int] = set()
+        self._unsub_interval: Callable[[], None] | None = None
 
     async def async_initialize(self) -> None:
         """Load persisted data, repair bad segments and start listeners."""
@@ -296,11 +297,11 @@ class TripCountData:
         """Unregister an entity from push updates."""
         self._entities.discard(entity)
 
-    def set_sensor_add(self, callback_func: Callable[[List[int]], None]) -> None:
+    def set_sensor_add(self, callback_func: Callable[[list[int]], None]) -> None:
         """Set the callback used to add year sensors at runtime."""
         self._sensor_add = callback_func
 
-    def mark_sensor_years(self, years: Set[int]) -> None:
+    def mark_sensor_years(self, years: set[int]) -> None:
         """Record which year sensors already exist.
 
         Paired with _maybe_add_year_sensors: initialized by sensor.py setup,

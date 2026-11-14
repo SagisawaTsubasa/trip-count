@@ -11,8 +11,8 @@ unit tested with a plain Python interpreter.
 """
 
 import logging
+from collections.abc import Iterable
 from datetime import date, datetime, time, timedelta, tzinfo
-from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -30,7 +30,7 @@ class OpenTripDayError(ValueError):
     """The requested day lies inside the currently open trip segment."""
 
 
-def _parse_datetime(value: object, tz: Optional[tzinfo] = None) -> Optional[datetime]:
+def _parse_datetime(value: object, tz: tzinfo | None = None) -> datetime | None:
     """Parse an aware datetime from an ISO string, or return None.
 
     Segments written by this integration always carry an offset, so a naive
@@ -60,7 +60,7 @@ def _parse_datetime(value: object, tz: Optional[tzinfo] = None) -> Optional[date
     return parsed
 
 
-def _day_bounds(day: date, tz: Optional[tzinfo]) -> Tuple[datetime, datetime]:
+def _day_bounds(day: date, tz: tzinfo | None) -> tuple[datetime, datetime]:
     """Return the [00:00:00, 23:59:59.999999] bounds of a calendar day."""
     return (
         datetime.combine(day, time.min, tzinfo=tz),
@@ -68,7 +68,7 @@ def _day_bounds(day: date, tz: Optional[tzinfo]) -> Tuple[datetime, datetime]:
     )
 
 
-def _parse_entry(item: object, tz: Optional[tzinfo]) -> Optional[dict]:
+def _parse_entry(item: object, tz: tzinfo | None) -> dict | None:
     """Parse one storage entry into a canonical segment, or None if malformed."""
     if not isinstance(item, dict):
         return None
@@ -76,7 +76,7 @@ def _parse_entry(item: object, tz: Optional[tzinfo]) -> Optional[dict]:
     if start is None:
         return None
     raw_end = item.get(TRIP_END)
-    end: Optional[datetime] = None
+    end: datetime | None = None
     if raw_end is not None:
         end = _parse_datetime(raw_end, tz)
         if end is None:
@@ -98,7 +98,7 @@ def _start_key(trip: dict) -> datetime:
     return start
 
 
-def _sort_trips(trips: List[dict]) -> None:
+def _sort_trips(trips: list[dict]) -> None:
     """Sort segments in place by start time."""
     trips.sort(key=_start_key)
 
@@ -120,7 +120,7 @@ def normalize_trips(data: dict, now: datetime) -> bool:
             )
         data[DATA_TRIPS] = []
         return True
-    parsed: List[dict] = []
+    parsed: list[dict] = []
     for item in trips:
         entry = _parse_entry(item, now.tzinfo)
         if entry is None:
@@ -128,30 +128,27 @@ def normalize_trips(data: dict, now: datetime) -> bool:
         else:
             parsed.append(entry)
     parsed.sort(key=_start_key)
-    merged: List[dict] = []
+    merged: list[dict] = []
     for trip in parsed:
         start = _parse_datetime(trip[TRIP_START])
         raw_end = trip[TRIP_END]
         end = _parse_datetime(raw_end) if raw_end is not None else None
-        if start.date() > now.date():
+        if start > now:
+            # Any start in the future — later today, tomorrow or beyond,
+            # open or closed — is dropped (clock skew or a manual edit): a
+            # start that has not happened yet cannot have produced a real
+            # away day, and clamping a closed segment's end to now would
+            # only leave end < start behind. _parse_entry already rejects
+            # a stored end < start, so no later guard is needed.
             _LOGGER.warning(
-                "trip_count: dropping future-dated trip starting %s", trip[TRIP_START]
+                "trip_count: dropping segment starting %s, starts after now",
+                trip[TRIP_START],
             )
             continue
         if end is not None and end > now:
             _LOGGER.warning("trip_count: clamping trip end %s to now", trip[TRIP_END])
             trip[TRIP_END] = now.isoformat()
             end = now
-        if end is not None and end < start:
-            # A same-day future start (clock skew or a manual edit)
-            # survives the date check above, but clamping its end to now
-            # would leave end < start. Drop it: a start that has not
-            # happened yet cannot have produced a real away day.
-            _LOGGER.warning(
-                "trip_count: dropping segment starting %s, starts after now",
-                trip[TRIP_START],
-            )
-            continue
         if not merged:
             merged.append(trip)
             continue
@@ -185,7 +182,7 @@ def normalize_trips(data: dict, now: datetime) -> bool:
     return changed
 
 
-def _segment_bounds(trip: dict, now: datetime) -> Optional[Tuple[datetime, datetime]]:
+def _segment_bounds(trip: dict, now: datetime) -> tuple[datetime, datetime] | None:
     """Return the (start, end) bounds of a segment; open segments end at now."""
     start = _parse_datetime(trip.get(TRIP_START))
     if start is None:
@@ -199,9 +196,9 @@ def _segment_bounds(trip: dict, now: datetime) -> Optional[Tuple[datetime, datet
     return start, end
 
 
-def iter_marked_dates(trips: List[dict], now: datetime) -> Iterable[date]:
+def iter_marked_dates(trips: list[dict], now: datetime) -> Iterable[date]:
     """Yield each calendar day covered by any segment, deduplicated."""
-    seen: Set[date] = set()
+    seen: set[date] = set()
     for trip in trips:
         bounds = _segment_bounds(trip, now)
         if bounds is None:
@@ -215,17 +212,17 @@ def iter_marked_dates(trips: List[dict], now: datetime) -> Iterable[date]:
             current += timedelta(days=1)
 
 
-def days_by_year(data: dict, now: datetime) -> Dict[int, int]:
+def days_by_year(data: dict, now: datetime) -> dict[int, int]:
     """Return the number of marked days per year, derived at read time."""
-    counts: Dict[int, int] = {}
+    counts: dict[int, int] = {}
     for day in iter_marked_dates(data.get(DATA_TRIPS, []), now):
         counts[day.year] = counts.get(day.year, 0) + 1
     return counts
 
 
-def days_by_month(data: dict, now: datetime, year: int) -> Dict[int, int]:
+def days_by_month(data: dict, now: datetime, year: int) -> dict[int, int]:
     """Return the number of marked days per month of the given year."""
-    counts: Dict[int, int] = {}
+    counts: dict[int, int] = {}
     for day in iter_marked_dates(data.get(DATA_TRIPS, []), now):
         if day.year == year:
             counts[day.month] = counts.get(day.month, 0) + 1
@@ -237,9 +234,9 @@ def trip_count(data: dict) -> int:
     return len(data.get(DATA_TRIPS, []))
 
 
-def trips_per_year(data: dict) -> Dict[int, int]:
+def trips_per_year(data: dict) -> dict[int, int]:
     """Return the number of trips started in each year."""
-    counts: Dict[int, int] = {}
+    counts: dict[int, int] = {}
     for trip in data.get(DATA_TRIPS, []):
         start = _parse_datetime(trip.get(TRIP_START))
         if start is not None:
@@ -255,9 +252,9 @@ def trip_day_count(trip: dict, now: datetime) -> int:
     return (bounds[1].date() - bounds[0].date()).days + 1
 
 
-def longest_trip(data: dict, now: datetime) -> Optional[dict]:
+def longest_trip(data: dict, now: datetime) -> dict | None:
     """Return the segment covering the most days, or None."""
-    best: Optional[dict] = None
+    best: dict | None = None
     best_days = 0
     for trip in data.get(DATA_TRIPS, []):
         days = trip_day_count(trip, now)
@@ -267,7 +264,7 @@ def longest_trip(data: dict, now: datetime) -> Optional[dict]:
     return best
 
 
-def open_trip(data: dict) -> Optional[dict]:
+def open_trip(data: dict) -> dict | None:
     """Return the currently open segment, or None."""
     for trip in data.get(DATA_TRIPS, []):
         if trip.get(TRIP_END) is None:
@@ -275,7 +272,7 @@ def open_trip(data: dict) -> Optional[dict]:
     return None
 
 
-def current_trip_day_n(data: dict, now: datetime) -> Optional[int]:
+def current_trip_day_n(data: dict, now: datetime) -> int | None:
     """Return the 1-based day number of the open trip, or None."""
     trip = open_trip(data)
     if trip is None:
@@ -313,13 +310,13 @@ def close_open_trip(data: dict, now: datetime) -> bool:
     return True
 
 
-def _start_date(trip: dict) -> Optional[date]:
+def _start_date(trip: dict) -> date | None:
     """Return the start date of a segment."""
     start = _parse_datetime(trip.get(TRIP_START))
     return start.date() if start is not None else None
 
 
-def _end_date(trip: dict) -> Optional[date]:
+def _end_date(trip: dict) -> date | None:
     """Return the end date of a closed segment, or None for open segments."""
     end = _parse_datetime(trip.get(TRIP_END))
     return end.date() if end is not None else None
