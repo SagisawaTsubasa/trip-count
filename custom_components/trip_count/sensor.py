@@ -12,81 +12,131 @@ from homeassistant.helpers.typing import StateType
 from .const import DOMAIN
 from .entity import TripCountEntity
 from .logic import (
-    DATA_DAILY_HOURS,
-    DATA_DAYS,
-    DATA_TRIP_START,
-    current_trip_hours,
-    today_hours,
-    total_hours,
+    TRIP_END,
+    TRIP_START,
+    days_by_month,
+    days_by_year,
+    longest_trip,
+    trip_count,
+    trip_day_count,
+    trips_per_year,
 )
 
 if TYPE_CHECKING:
     from . import TripCountData
 
 
-class TripCountDaysSensor(TripCountEntity, SensorEntity):
-    """Sensor for the number of days away in a specific year."""
+class TripCountYearSensor(TripCountEntity, SensorEntity):
+    """Sensor for the number of away days in a specific year."""
 
     _attr_icon = "mdi:calendar-month-outline"
     _attr_native_unit_of_measurement = "d"
-    _attr_state_class = SensorStateClass.TOTAL_INCREASING
+    _attr_state_class = SensorStateClass.TOTAL
 
     def __init__(self, manager: "TripCountData", year: int) -> None:
-        """Initialize the day counter."""
+        """Initialize the year day counter."""
         super().__init__(manager)
         self._year = year
         self._attr_unique_id = f"{manager.entry.entry_id}_days_{year}"
-        self._attr_name = f"{year} 年离家天数"
+        self._attr_name = f"{year} 年出差天数"
 
     @property
     def native_value(self) -> StateType:
-        """Return the days away for the year."""
-        return self._manager.data.get(DATA_DAYS, {}).get(str(self._year), 0)
+        """Return the away days for the year."""
+        return days_by_year(self._manager.data, dt_util.now()).get(self._year, 0)
 
     @property
     def extra_state_attributes(self) -> Dict[str, Any]:
         """Return additional state attributes."""
-        return {"years": dict(self._manager.data.get(DATA_DAYS, {}))}
+        return {"years": days_by_year(self._manager.data, dt_util.now())}
 
 
-class TripCountHoursSensor(TripCountEntity, SensorEntity):
-    """Sensor for the hours away over the last seven days."""
+class TripCountMonthSensor(TripCountEntity, SensorEntity):
+    """Sensor for the number of away days in the current month."""
 
-    _attr_icon = "mdi:clock-outline"
-    _attr_native_unit_of_measurement = "h"
-    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:calendar-today-outline"
+    _attr_native_unit_of_measurement = "d"
+    _attr_state_class = SensorStateClass.TOTAL
 
     def __init__(self, manager: "TripCountData") -> None:
-        """Initialize the hour counter."""
+        """Initialize the month day counter."""
         super().__init__(manager)
-        self._attr_unique_id = f"{manager.entry.entry_id}_hours_7d"
-        self._attr_name = "近 7 天离家小时"
+        self._attr_unique_id = f"{manager.entry.entry_id}_days_month"
+        self._attr_name = "本月出差天数"
 
     @property
     def native_value(self) -> StateType:
-        """Return the hours away over the last seven days."""
-        return round(total_hours(self._manager.data, dt_util.now()), 1)
+        """Return the away days for the current month."""
+        now = dt_util.now()
+        return days_by_month(self._manager.data, now, now.year).get(now.month, 0)
 
     @property
     def extra_state_attributes(self) -> Dict[str, Any]:
-        """Return additional state attributes."""
-        data = self._manager.data
+        """Return the monthly breakdown of the current year."""
         now = dt_util.now()
-        trip_start = data.get(DATA_TRIP_START)
+        months = days_by_month(self._manager.data, now, now.year)
         return {
-            "今日离家小时": round(today_hours(data, now), 1),
-            "近7天明细": {
-                day: round(hours, 1)
-                for day, hours in sorted(data.get(DATA_DAILY_HOURS, {}).items())
-            },
-            "本次出差开始": trip_start,
-            "本次出差小时": (
-                round(current_trip_hours(data, now), 1)
-                if trip_start is not None
-                else None
-            ),
-            "当前离家": self._manager.is_away,
+            "months": {
+                f"{now.year}-{month:02d}": months.get(month, 0)
+                for month in range(1, 13)
+            }
         }
+
+
+class TripCountTripsSensor(TripCountEntity, SensorEntity):
+    """Sensor for the total number of recorded trips."""
+
+    _attr_icon = "mdi:bag-suitcase-outline"
+    _attr_native_unit_of_measurement = "次"
+    _attr_state_class = SensorStateClass.TOTAL
+
+    def __init__(self, manager: "TripCountData") -> None:
+        """Initialize the trip counter."""
+        super().__init__(manager)
+        self._attr_unique_id = f"{manager.entry.entry_id}_trips"
+        self._attr_name = "出差次数"
+
+    @property
+    def native_value(self) -> StateType:
+        """Return the total number of trips."""
+        return trip_count(self._manager.data)
+
+    @property
+    def extra_state_attributes(self) -> Dict[str, Any]:
+        """Return the per-year trip counts."""
+        return {"years": trips_per_year(self._manager.data)}
+
+
+class TripCountLongestSensor(TripCountEntity, SensorEntity):
+    """Sensor for the length of the longest single trip in days."""
+
+    _attr_icon = "mdi:calendar-expand-horizontal"
+    _attr_native_unit_of_measurement = "d"
+    _attr_state_class = SensorStateClass.TOTAL
+
+    def __init__(self, manager: "TripCountData") -> None:
+        """Initialize the longest trip sensor."""
+        super().__init__(manager)
+        self._attr_unique_id = f"{manager.entry.entry_id}_longest"
+        self._attr_name = "最长单次出差"
+
+    @property
+    def native_value(self) -> StateType:
+        """Return the number of days of the longest trip."""
+        now = dt_util.now()
+        trip = longest_trip(self._manager.data, now)
+        if trip is None:
+            return 0
+        return trip_day_count(trip, now)
+
+    @property
+    def extra_state_attributes(self) -> Dict[str, Any]:
+        """Return the start and end of the longest trip."""
+        now = dt_util.now()
+        trip = longest_trip(self._manager.data, now)
+        if trip is None:
+            return {"start": None, "end": None}
+        return {"start": trip.get(TRIP_START), "end": trip.get(TRIP_END)}
 
 
 async def async_setup_entry(
@@ -96,14 +146,21 @@ async def async_setup_entry(
 ) -> None:
     """Set up trip_count sensors from a config entry."""
     manager = hass.data[DOMAIN][entry.entry_id]
-    years = {int(year) for year in manager.data.get(DATA_DAYS, {})}
-    years.add(manager.current_year)
+    now = dt_util.now()
+    years = set(days_by_year(manager.data, now))
+    years.add(now.year)
 
     def add_year_sensors(new_years: List[int]) -> None:
         """Add sensors for newly seen years."""
-        async_add_entities([TripCountDaysSensor(manager, year) for year in new_years])
+        async_add_entities([TripCountYearSensor(manager, year) for year in new_years])
 
     manager.set_sensor_add(add_year_sensors)
     manager.mark_sensor_years(years)
-    async_add_entities([TripCountDaysSensor(manager, year) for year in sorted(years)])
-    async_add_entities([TripCountHoursSensor(manager)])
+    async_add_entities([TripCountYearSensor(manager, year) for year in sorted(years)])
+    async_add_entities(
+        [
+            TripCountMonthSensor(manager),
+            TripCountTripsSensor(manager),
+            TripCountLongestSensor(manager),
+        ]
+    )

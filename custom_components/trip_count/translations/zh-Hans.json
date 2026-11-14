@@ -3,50 +3,49 @@
     "step": {
       "user": {
         "title": "出差天数统计",
-        "description": "选择用于判断“不在家”的实体,并填写对应的“不在家”状态值。每次跨过计天边界时刻仍不在家时,当年天数 +1。",
-        "data": {
-          "entity_id": "监测实体",
-          "away_states": "不在家状态值(多个用逗号分隔)",
-          "boundary_hour": "计天边界时刻"
-        },
-        "data_description": {
-          "away_states": "例如:设备群 - 离线",
-          "boundary_hour": "每天到达该时刻仍在外,则离家天数 +1。默认 0 表示午夜。"
-        }
+        "description": "通过两个按钮记录出差:出门时按下「出门」开段,回家时按下「回家」闭段。段内每天计为一个出差天,当天往返也计 1 天。"
       }
     },
     "abort": {
-      "already_configured": "已配置,可在“选项”中修改监测实体。"
-    },
-    "error": {
-      "empty_away_states": "至少需要一个不在家状态值。"
+      "already_configured": "已配置,可在“选项”中修改设置。"
     }
   },
   "options": {
     "step": {
       "init": {
         "title": "出差天数统计选项",
-        "menu_options": {
-          "config": "监测设置",
-          "correct": "数据修正"
-        }
-      },
-      "config": {
-        "title": "监测设置",
-        "description": "修改监测实体、不在家状态值、计天边界时刻,以及可清扫开关的 48 小时自动重置。",
         "data": {
-          "entity_id": "监测实体",
-          "away_states": "不在家状态值(多个用逗号分隔)",
-          "boundary_hour": "计天边界时刻",
           "cleanable_reset": "可清扫开关 48 小时自动重置"
         }
-      },
-      "correct": {
-        "title": "数据修正",
-        "description": "直接设置指定年份的离家天数,用于补录丢失的记录。",
-        "data": {
-          "year": "年份",
-          "days": "该年离家天数"
+      }
+    }
+  },
+  "services": {
+    "depart": {
+      "name": "出门（开段）",
+      "description": "记录一次出差开始（开段）。已在出差中时忽略本次调用。"
+    },
+    "back": {
+      "name": "回家（闭段）",
+      "description": "结束当前出差段（闭段）。没有进行中的出差时忽略本次调用。"
+    },
+    "mark_day": {
+      "name": "补录出差天",
+      "description": "把指定日期补录为出差天。相邻的出差段会自动合并为同一次出差。",
+      "fields": {
+        "date": {
+          "name": "日期",
+          "description": "要补录的日期（不能晚于今天）。"
+        }
+      }
+    },
+    "undo_day": {
+      "name": "撤销出差天",
+      "description": "撤销指定日期的出差标记（把该天从出差段中移除）。该天处在进行中的出差段内时会被拒绝，请先按「回家」闭段。",
+      "fields": {
+        "date": {
+          "name": "日期",
+          "description": "要撤销的日期。"
         }
       }
     }

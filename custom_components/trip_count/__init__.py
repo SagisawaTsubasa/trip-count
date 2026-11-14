@@ -1,45 +1,42 @@
-"""Support for counting days and hours away from home."""
+"""Support for tracking business trip segments."""
 
 import logging
-from datetime import timedelta
+from datetime import date, timedelta
 from typing import Any, Callable, Dict, List, Optional, Set
+
+import voluptuous as vol
 
 import homeassistant.util.dt as dt_util
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, State, callback
-from homeassistant.helpers.event import (
-    async_track_state_change_event,
-    async_track_time_change,
-    async_track_time_interval,
-)
+from homeassistant.core import HomeAssistant, ServiceCall, callback
+from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import Store
 
 from .const import (
     CLEANABLE_RESET_HOURS,
-    CONF_AWAY_STATES,
-    CONF_BOUNDARY_HOUR,
     CONF_CLEANABLE_RESET,
-    CONF_ENTITY_ID,
-    DATA_BOUNDARY_HOUR,
     DATA_CLEANABLE,
     DATA_CLEANABLE_UNTIL,
-    DEFAULT_AWAY_STATES,
-    DEFAULT_BOUNDARY_HOUR,
     DEFAULT_CLEANABLE_RESET,
     DOMAIN,
     PLATFORMS,
+    SERVICE_ATTR_DATE,
+    SERVICE_BACK,
+    SERVICE_DEPART,
+    SERVICE_MARK_DAY,
+    SERVICE_UNDO_DAY,
     STORAGE_VERSION,
     UPDATE_INTERVAL,
 )
 from .logic import (
-    DATA_AWAY_SINCE,
-    DATA_DAILY_HOURS,
-    DATA_DAYS,
-    DATA_LAST_COUNTED,
-    DATA_TRIP_START,
-    prune_daily_hours,
-    reconcile_days,
-    snapshot_hours,
+    close_open_trip,
+    days_by_year,
+    mark_day,
+    normalize_trips,
+    start_open_trip,
+    undo_day,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -56,150 +53,38 @@ class TripCountData:
         self.store = Store[Dict[str, Any]](
             hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}"
         )
-        self.entity_id = ""
-        self.away_states: Set[str] = set(DEFAULT_AWAY_STATES)
-        self.boundary_hour = DEFAULT_BOUNDARY_HOUR
         self.cleanable_reset = DEFAULT_CLEANABLE_RESET
-        self.is_away = False
         self._dirty = False
         self._entities: Set[Any] = set()
         self._sensor_add: Optional[Callable[[List[int]], None]] = None
         self._sensor_years: Set[int] = set()
-        self._unsub_state: Optional[Callable[[], None]] = None
-        self._unsub_boundary: Optional[Callable[[], None]] = None
         self._unsub_interval: Optional[Callable[[], None]] = None
 
     async def async_initialize(self) -> None:
-        """Load persisted data, catch up and start listening."""
+        """Load persisted data, repair bad segments and start listeners."""
         loaded = await self.store.async_load()
         self.data = loaded if isinstance(loaded, dict) else {}
-        self.data.setdefault(DATA_DAYS, {})
-        self.data.setdefault(DATA_DAILY_HOURS, {})
-        self.data.setdefault(DATA_TRIP_START, None)
-        self.data.setdefault(DATA_AWAY_SINCE, None)
-        self.data.setdefault(DATA_LAST_COUNTED, None)
-        self.data.setdefault(DATA_BOUNDARY_HOUR, DEFAULT_BOUNDARY_HOUR)
+        # Single defense point for bad stored segments (drops, merges and
+        # clamps happen inside normalize_trips, which logs every repair).
+        if normalize_trips(self.data, dt_util.now()):
+            self._dirty = True
         self.data.setdefault(DATA_CLEANABLE, False)
         self.data.setdefault(DATA_CLEANABLE_UNTIL, None)
-
-        options = self.entry.options
-        entry_data = self.entry.data
-        self.entity_id = options.get(CONF_ENTITY_ID, entry_data.get(CONF_ENTITY_ID, ""))
-        self.away_states = set(
-            options.get(
-                CONF_AWAY_STATES,
-                entry_data.get(CONF_AWAY_STATES, DEFAULT_AWAY_STATES),
-            )
-        )
-        self.boundary_hour = int(
-            options.get(
-                CONF_BOUNDARY_HOUR,
-                entry_data.get(CONF_BOUNDARY_HOUR, DEFAULT_BOUNDARY_HOUR),
-            )
-        )
         self.cleanable_reset = bool(
-            options.get(
+            self.entry.options.get(
                 CONF_CLEANABLE_RESET,
-                entry_data.get(CONF_CLEANABLE_RESET, DEFAULT_CLEANABLE_RESET),
+                self.entry.data.get(CONF_CLEANABLE_RESET, DEFAULT_CLEANABLE_RESET),
             )
-        )
-        self.data[DATA_BOUNDARY_HOUR] = self.boundary_hour
-
-        now = dt_util.now()
-        state = self.hass.states.get(self.entity_id)
-        if state is not None and state.state in self.away_states:
-            self.is_away = True
-            if not self.data.get(DATA_TRIP_START):
-                self.data[DATA_TRIP_START] = now.isoformat()
-                self.data[DATA_AWAY_SINCE] = now.isoformat()
-                self._dirty = True
-            else:
-                self._reconcile_and_snapshot(now)
-            self._reset_cleanable()
-
-        self._unsub_state = async_track_state_change_event(
-            self.hass, [self.entity_id], self._state_changed
         )
         self._unsub_interval = async_track_time_interval(
             self.hass, self._periodic, timedelta(seconds=UPDATE_INTERVAL)
         )
-        self._setup_boundary_listener()
         self._maybe_add_year_sensors()
         await self._persist()
 
-    def _reconcile_and_snapshot(self, now: Any) -> None:
-        """Catch up on missed boundaries and hours while away."""
-        reconcile_days(self.data, now, self.boundary_hour)
-        snapshot_hours(self.data, now)
-        prune_daily_hours(self.data.setdefault(DATA_DAILY_HOURS, {}), now)
-        self._dirty = True
-
-    def _reset_cleanable(self) -> None:
-        """Reset the cleanable switch when leaving home."""
-        self.data[DATA_CLEANABLE] = False
-        self.data[DATA_CLEANABLE_UNTIL] = None
-        self._dirty = True
-
-    def _setup_boundary_listener(self) -> None:
-        """Register the daily day-boundary callback."""
-        if self._unsub_boundary is not None:
-            self._unsub_boundary()
-        self._unsub_boundary = async_track_time_change(
-            self.hass,
-            self._boundary_cb,
-            hour=self.boundary_hour,
-            minute=0,
-            second=0,
-        )
-
-    @callback
-    async def _state_changed(self, event: Any) -> None:
-        """Handle a change of the monitored entity state."""
-        new_state: Optional[State] = event.data.get("new_state")
-        if new_state is None:
-            return
-        now = dt_util.now()
-        is_away = new_state.state in self.away_states
-        if is_away and not self.is_away:
-            self.data[DATA_TRIP_START] = now.isoformat()
-            self.data[DATA_AWAY_SINCE] = now.isoformat()
-            self.data[DATA_LAST_COUNTED] = None
-            self.is_away = True
-            self._reset_cleanable()
-            await self._persist()
-            self._update_entities()
-        elif not is_away and self.is_away:
-            self._reconcile_and_snapshot(now)
-            self.data[DATA_TRIP_START] = None
-            self.data[DATA_AWAY_SINCE] = None
-            self.is_away = False
-            await self._persist()
-            self._update_entities()
-
     async def _periodic(self, now: Any) -> None:
-        """Periodically refresh live values and clean up old data."""
-        changed = False
-        if self.is_away:
-            changed |= reconcile_days(self.data, now, self.boundary_hour) > 0
-            changed |= snapshot_hours(self.data, now) > 0
-            changed |= prune_daily_hours(
-                self.data.setdefault(DATA_DAILY_HOURS, {}), now
-            )
-        changed |= self._check_cleanable(now)
-        if changed:
-            self._dirty = True
-            await self._persist()
-        self._update_entities()
-        self._maybe_add_year_sensors()
-
-    async def _boundary_cb(self, now: Any) -> None:
-        """Handle the configured day boundary while away."""
-        if not self.is_away:
-            return
-        changed = reconcile_days(self.data, now, self.boundary_hour) > 0
-        changed |= snapshot_hours(self.data, now) > 0
-        changed |= prune_daily_hours(self.data.setdefault(DATA_DAILY_HOURS, {}), now)
-        if changed:
+        """Periodically expire the cleanable switch and refresh entities."""
+        if self._check_cleanable(now):
             self._dirty = True
             await self._persist()
         self._update_entities()
@@ -237,13 +122,54 @@ class TripCountData:
         await self._persist()
         self._update_entities()
 
-    async def async_correct_year(self, year: int, days: int) -> None:
-        """Overwrite the recorded day count for a year."""
-        self.data.setdefault(DATA_DAYS, {})[str(year)] = days
+    def _reset_cleanable(self) -> None:
+        """Reset the cleanable switch when a trip starts."""
+        self.data[DATA_CLEANABLE] = False
+        self.data[DATA_CLEANABLE_UNTIL] = None
+        self._dirty = True
+
+    async def async_depart(self) -> None:
+        """Open a trip segment (depart button or trip_count.depart)."""
+        if not start_open_trip(self.data, dt_util.now()):
+            _LOGGER.warning("trip_count: depart ignored, a trip is already open")
+            return
+        self._reset_cleanable()
         self._dirty = True
         await self._persist()
-        self._maybe_add_year_sensors()
         self._update_entities()
+
+    async def async_back(self) -> None:
+        """Close the open trip segment (back button or trip_count.back)."""
+        if not close_open_trip(self.data, dt_util.now()):
+            _LOGGER.warning("trip_count: back ignored, no trip is open")
+            return
+        self._dirty = True
+        await self._persist()
+        self._update_entities()
+
+    async def async_mark_day(self, day: date) -> None:
+        """Mark a calendar day as away."""
+        try:
+            changed = mark_day(self.data, day, dt_util.now())
+        except ValueError as err:
+            raise ServiceValidationError(str(err)) from err
+        if changed:
+            self._dirty = True
+            await self._persist()
+            self._update_entities()
+
+    async def async_undo_day(self, day: date) -> None:
+        """Remove the away mark for a calendar day."""
+        try:
+            changed = undo_day(self.data, day, dt_util.now())
+        except ValueError as err:
+            raise ServiceValidationError(str(err)) from err
+        if changed:
+            self._dirty = True
+            await self._persist()
+            self._update_entities()
+        else:
+            _LOGGER.warning("trip_count: undo_day %s matched no marked day", day)
 
     async def _persist(self) -> None:
         """Save the runtime data when something changed."""
@@ -253,9 +179,9 @@ class TripCountData:
         await self.store.async_save(self.data)
 
     def _update_entities(self) -> None:
-        """Schedule a state update for all registered entities."""
+        """Push current values to all registered entities."""
         for entity in list(self._entities):
-            entity.async_schedule_update_ha_state(force_refresh=True)
+            entity.async_write_ha_state()
 
     def register_entity(self, entity: Any) -> None:
         """Register an entity for push updates."""
@@ -270,42 +196,68 @@ class TripCountData:
         self._sensor_add = callback_func
 
     def mark_sensor_years(self, years: Set[int]) -> None:
-        """Record which year sensors already exist."""
+        """Record which year sensors already exist.
+
+        Paired with _maybe_add_year_sensors: initialized by sensor.py setup,
+        used by the periodic listener to add sensors for newly seen years.
+        """
         self._sensor_years.update(years)
 
     def _maybe_add_year_sensors(self) -> None:
         """Add sensors for years that are not yet present."""
         if self._sensor_add is None:
             return
-        existing = set(self._sensor_years)
-        new_years = sorted(
-            int(year)
-            for year in self.data.get(DATA_DAYS, {})
-            if int(year) not in existing
-        )
+        now = dt_util.now()
+        years = set(days_by_year(self.data, now))
+        years.add(now.year)
+        new_years = sorted(year for year in years if year not in self._sensor_years)
         if not new_years:
             return
         self._sensor_years.update(new_years)
         self._sensor_add(new_years)
 
-    @property
-    def current_year(self) -> int:
-        """Return the current local year."""
-        return dt_util.now().year
-
     async def async_shutdown(self) -> None:
-        """Unsubscribe from all listeners and flush pending data."""
-        for unsubscribe in (
-            self._unsub_state,
-            self._unsub_boundary,
-            self._unsub_interval,
-        ):
-            if unsubscribe is not None:
-                unsubscribe()
-        self._unsub_state = None
-        self._unsub_boundary = None
-        self._unsub_interval = None
+        """Unsubscribe from listeners and flush pending data."""
+        if self._unsub_interval is not None:
+            self._unsub_interval()
+            self._unsub_interval = None
         await self._persist()
+
+
+@callback
+def _register_services(hass: HomeAssistant, manager: TripCountData) -> None:
+    """Register the trip_count services (removed again on unload)."""
+
+    async def handle_depart(call: ServiceCall) -> None:
+        """Handle a trip_count.depart call."""
+        await manager.async_depart()
+
+    async def handle_back(call: ServiceCall) -> None:
+        """Handle a trip_count.back call."""
+        await manager.async_back()
+
+    async def handle_mark_day(call: ServiceCall) -> None:
+        """Handle a trip_count.mark_day call."""
+        await manager.async_mark_day(call.data[SERVICE_ATTR_DATE])
+
+    async def handle_undo_day(call: ServiceCall) -> None:
+        """Handle a trip_count.undo_day call."""
+        await manager.async_undo_day(call.data[SERVICE_ATTR_DATE])
+
+    hass.services.async_register(DOMAIN, SERVICE_DEPART, handle_depart)
+    hass.services.async_register(DOMAIN, SERVICE_BACK, handle_back)
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_MARK_DAY,
+        handle_mark_day,
+        schema=vol.Schema({vol.Required(SERVICE_ATTR_DATE): cv.date}),
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_UNDO_DAY,
+        handle_undo_day,
+        schema=vol.Schema({vol.Required(SERVICE_ATTR_DATE): cv.date}),
+    )
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -313,6 +265,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     manager = TripCountData(hass, entry)
     await manager.async_initialize()
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = manager
+    _register_services(hass, manager)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 
@@ -323,14 +276,15 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await manager.async_shutdown()
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:
+        for service in (
+            SERVICE_DEPART,
+            SERVICE_BACK,
+            SERVICE_MARK_DAY,
+            SERVICE_UNDO_DAY,
+        ):
+            hass.services.async_remove(DOMAIN, service)
         hass.data[DOMAIN].pop(entry.entry_id, None)
     return unload_ok
-
-
-async def async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Reload a config entry."""
-    await async_unload_entry(hass, entry)
-    return await async_setup_entry(hass, entry)
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
