@@ -15,6 +15,7 @@ from logic import (
     current_trip_day_n,
     days_by_month,
     days_by_year,
+    hours_by_day,
     longest_trip,
     mark_day,
     normalize_trips,
@@ -22,6 +23,7 @@ from logic import (
     start_open_trip,
     trip_count,
     trip_day_count,
+    trip_judged_day_count,
     trips_per_year,
     undo_day,
 )
@@ -42,46 +44,81 @@ def seg(start, end=None):
     }
 
 
-def test_same_day_round_trip_counts_one_day():
+def test_same_day_round_trip_is_a_plain_outing():
+    """A same-day round trip crosses no point: no business day.
+
+    Two-layer nail (plan decision #6): it still shows in the heatmap —
+    hours_by_day counts the away hours of EVERY segment.
+    """
     data = {DATA_TRIPS: [seg(dt(2026, 8, 31, 10), dt(2026, 8, 31, 20))]}
-    assert days_by_year(data, dt(2026, 8, 31, 22)) == {2026: 1}
+    assert days_by_year(data, dt(2026, 8, 31, 22), 4) == {}
+    assert trip_count(data, dt(2026, 8, 31, 22), 4) == 0
+    assert hours_by_day(data, dt(2026, 8, 31, 22)) == {date(2026, 8, 31): 10.0}
 
 
-def test_multi_day_trip_counts_each_day():
+def test_multi_day_trip_counts_decision_point_days():
+    """Business days = the decision-point days a segment covers.
+
+    [8/31 23:00, 9/2 20:00] crosses the 9/1 and 9/2 04:00 points (the
+    8/31 point precedes the start) — 2 business days — while the away
+    hours split across three calendar days (cross-day segment nail).
+    """
+    now = dt(2026, 9, 2, 22)
     data = {DATA_TRIPS: [seg(dt(2026, 8, 31, 23), dt(2026, 9, 2, 20))]}
-    assert days_by_year(data, dt(2026, 9, 2, 22)) == {2026: 3}
+    assert days_by_year(data, now, 4) == {2026: 2}
+    assert trip_count(data, now, 4) == 1
+    assert hours_by_day(data, now) == {
+        date(2026, 8, 31): 1.0,
+        date(2026, 9, 1): 24.0,
+        date(2026, 9, 2): 20.0,
+    }
 
 
 def test_cross_year_attribution():
+    """Points 12/31 (2026) and 1/1+1/2 (2027) split across years."""
     data = {DATA_TRIPS: [seg(dt(2026, 12, 30, 10), dt(2027, 1, 2, 20))]}
-    assert days_by_year(data, dt(2027, 1, 2, 22)) == {2026: 2, 2027: 2}
+    assert days_by_year(data, dt(2027, 1, 2, 22), 4) == {2026: 1, 2027: 2}
 
 
-def test_open_segment_marks_through_today():
+def test_open_segment_counts_through_now():
+    """An open segment counts through now in BOTH layers."""
+    now = dt(2026, 9, 1, 8)
     data = {DATA_TRIPS: [seg(dt(2026, 8, 30, 9))]}
     assert open_trip(data) is not None
-    assert days_by_year(data, dt(2026, 9, 1, 8)) == {2026: 3}
-    assert current_trip_day_n(data, dt(2026, 9, 1, 8)) == 3
+    # Points 8/31 and 9/1 04:00 (the 8/30 point precedes the start).
+    assert days_by_year(data, now, 4) == {2026: 2}
+    assert current_trip_day_n(data, now) == 3
+    assert hours_by_day(data, now) == {
+        date(2026, 8, 30): 15.0,
+        date(2026, 8, 31): 24.0,
+        date(2026, 9, 1): 8.0,
+    }
 
 
 def test_days_by_month():
+    now = dt(2026, 9, 2, 8)
     data = {DATA_TRIPS: [seg(dt(2026, 8, 31, 10), dt(2026, 9, 1, 20))]}
-    assert days_by_month(data, dt(2026, 9, 2, 8), 2026) == {8: 1, 9: 1}
-    assert days_by_month(data, dt(2026, 9, 2, 8), 2025) == {}
+    assert days_by_month(data, now, 4, 2026) == {9: 1}
+    assert days_by_month(data, now, 4, 2025) == {}
 
 
 def test_trip_count_and_trips_per_year():
+    """Only point-crossing segments count; same-day outings stay out."""
+    now = dt(2026, 12, 31)
     data = {
         DATA_TRIPS: [
             seg(dt(2026, 1, 5), dt(2026, 1, 7)),
             seg(dt(2026, 12, 30), dt(2027, 1, 1)),
+            # Same-day round trip: recorded, but not a business trip.
+            seg(dt(2026, 3, 5, 10), dt(2026, 3, 5, 18)),
         ]
     }
-    assert trip_count(data) == 2
-    assert trips_per_year(data) == {2026: 2}
+    assert trip_count(data, now, 4) == 2
+    assert trips_per_year(data, now, 4) == {2026: 2}
 
 
 def test_longest_trip_and_day_count():
+    """Longest = the business trip with the most business days."""
     now = dt(2026, 3, 7)
     data = {
         DATA_TRIPS: [
@@ -89,10 +126,11 @@ def test_longest_trip_and_day_count():
             seg(dt(2026, 3, 1), dt(2026, 3, 6)),
         ]
     }
-    best = longest_trip(data, now)
+    best = longest_trip(data, now, 4)
     assert best is not None
-    assert trip_day_count(best, now) == 6
-    assert longest_trip({DATA_TRIPS: []}, now) is None
+    # [3/1 00:00, 3/6 00:00] covers the 3/1..3/5 points = 5 business days.
+    assert trip_judged_day_count(best, now, 4) == 5
+    assert longest_trip({DATA_TRIPS: []}, now, 4) is None
 
 
 def test_start_and_close_open_trip():
@@ -103,7 +141,7 @@ def test_start_and_close_open_trip():
     assert close_open_trip(data, dt(2026, 9, 2, 18)) is True
     assert open_trip(data) is None
     assert close_open_trip(data, dt(2026, 9, 2, 19)) is False
-    assert days_by_year(data, dt(2026, 9, 2, 20)) == {2026: 3}
+    assert days_by_year(data, dt(2026, 9, 2, 20), 4) == {2026: 2}
 
 
 def test_close_before_start_is_clamped_to_start():
@@ -116,7 +154,7 @@ def test_mark_day_inserts_single_day_segment():
     data = {DATA_TRIPS: []}
     assert mark_day(data, date(2026, 8, 25), dt(2026, 8, 31, 12)) is True
     assert len(data[DATA_TRIPS]) == 1
-    assert days_by_year(data, dt(2026, 8, 31, 12)) == {2026: 1}
+    assert days_by_year(data, dt(2026, 8, 31, 12), 4) == {2026: 1}
     assert mark_day(data, date(2026, 8, 25), dt(2026, 8, 31, 12)) is False
 
 
@@ -286,7 +324,9 @@ def test_storage_roundtrip_flow():
     assert start_open_trip(data, dt(2026, 8, 25, 7))
     assert close_open_trip(data, dt(2026, 8, 27, 19))
     assert start_open_trip(data, dt(2026, 9, 1, 6))
-    assert days_by_year(data, dt(2026, 9, 1, 7)) == {2026: 4}
+    # [8/25 07:00, 8/27 19:00] claims 8/26+8/27; the 9/1 open segment's
+    # 04:00 point precedes its 06:00 start.
+    assert days_by_year(data, dt(2026, 9, 1, 7), 4) == {2026: 2}
     assert normalize_trips(data, dt(2026, 9, 1, 7)) is False
 
 
@@ -298,10 +338,11 @@ def test_normalize_keeps_same_day_disjoint_segments_separate():
             seg(dt(2026, 8, 31, 15)),
         ]
     }
-    assert normalize_trips(data, dt(2026, 9, 1, 8)) is False
-    assert trip_count(data) == 2
-    # The still-open segment covers through now: 8/31 plus today.
-    assert days_by_year(data, dt(2026, 9, 1, 8)) == {2026: 2}
+    now = dt(2026, 9, 1, 8)
+    assert normalize_trips(data, now) is False
+    # Only the open segment crosses a point (9/1 04:00).
+    assert trip_count(data, now, 4) == 1
+    assert days_by_year(data, now, 4) == {2026: 1}
 
 
 def test_normalize_contained_segment_keeps_outer_end():
@@ -335,7 +376,8 @@ def test_normalize_clamps_near_future_start_closed():
     assert len(trips) == 1
     assert trips[0][TRIP_START] == now.isoformat()
     assert trips[0][TRIP_END] == now.isoformat()
-    assert days_by_year(data, now) == {2026: 1}
+    # Zero-length [now, now]: no point strictly inside, no business day.
+    assert days_by_year(data, now, 4) == {}
 
 
 def test_normalize_drops_beyond_tolerance_start_closed(caplog):
@@ -349,7 +391,7 @@ def test_normalize_drops_beyond_tolerance_start_closed(caplog):
     with caplog.at_level(logging.ERROR):
         assert normalize_trips(data, now) is True
     assert data[DATA_TRIPS] == []
-    assert days_by_year(data, now) == {}
+    assert days_by_year(data, now, 4) == {}
     assert any(
         rec.levelno == logging.ERROR and "dropping segment" in rec.message
         for rec in caplog.records
@@ -402,9 +444,11 @@ def test_mark_day_pullback_keeps_same_day_segments_disjoint():
     }
     assert mark_day(data, date(2026, 8, 25), now) is True
     # The pulled-back segment must stay disjoint from the other one, so
-    # a restart cannot merge them and shift the trip count.
+    # a restart cannot merge them and shift the trip count. The merged
+    # segment [8/24 08:00, 8/25 23:59:59.999999] crosses only the 8/25
+    # point (the 8/26 one starts after its 04:00 point).
     assert normalize_trips(data, now) is False
-    assert trip_count(data) == 2
+    assert trip_count(data, now, 4) == 1
 
 
 def test_mark_day_today_end_never_future():
@@ -431,7 +475,13 @@ def test_normalize_repairs_naive_timestamps_with_local_tz():
     for trip in trips:
         parsed = datetime.fromisoformat(trip[TRIP_START])
         assert parsed.tzinfo is not None
-    assert days_by_year(data, dt(2026, 8, 28, 8)) == {2026: 2}
+    # Two same-day segments (08:00-20:00, 07:00-20:00) start after the
+    # 04:00 point: no business day, but the hours still record.
+    assert days_by_year(data, dt(2026, 8, 28, 8), 4) == {}
+    assert hours_by_day(data, dt(2026, 8, 28, 8)) == {
+        date(2026, 8, 25): 12.0,
+        date(2026, 8, 26): 13.0,
+    }
 
 
 def test_day_validation_errors_are_typed():
@@ -463,7 +513,7 @@ def test_normalize_clamps_near_future_start_open_segment():
     assert trips[0][TRIP_START] == now.isoformat()
     assert trips[0][TRIP_END] is None
     assert open_trip(data) is not None
-    assert days_by_year(data, now) == {2026: 1}
+    assert days_by_year(data, now, 4) == {}
 
 
 def test_normalize_drops_beyond_tolerance_start_open_segment(caplog):
@@ -474,7 +524,7 @@ def test_normalize_drops_beyond_tolerance_start_open_segment(caplog):
         assert normalize_trips(data, now) is True
     assert data[DATA_TRIPS] == []
     assert open_trip(data) is None
-    assert days_by_year(data, now) == {}
+    assert days_by_year(data, now, 4) == {}
     assert any(
         rec.levelno == logging.ERROR and "dropping segment" in rec.message
         for rec in caplog.records
@@ -536,9 +586,11 @@ def test_normalize_collapses_clamped_duplicates(caplog):
     assert len(trips) == 1
     assert trips[0][TRIP_START] == now.isoformat()
     assert trips[0][TRIP_END] == now.isoformat()
-    assert trip_count(data) == 1
-    assert trips_per_year(data) == {2026: 1}
-    assert days_by_year(data, now) == {2026: 1}
+    # The collapsed survivor is zero-length [now, now]: still one
+    # SEGMENT, but it claims no decision point and no business day.
+    assert trip_count(data, now, 4) == 0
+    assert trips_per_year(data, now, 4) == {}
+    assert days_by_year(data, now, 4) == {}
     assert any(
         rec.levelno == logging.WARNING and "collapsing duplicate" in rec.message
         for rec in caplog.records
@@ -574,3 +626,81 @@ def test_normalize_merges_open_clamped_tail(caplog):
         rec.levelno == logging.WARNING and "merging open" in rec.message
         for rec in caplog.records
     )
+
+
+def test_judge_hour_reconfiguration_changes_classification():
+    """Nail: the decision point is options-configurable and re-judges.
+
+    Same data, different judge_hour: 10:00-22:00 is a plain outing at
+    4:00, a business trip at 12:00, plain again at 23:00; an overnight
+    22:00-06:00 segment crosses a 23:00 point.
+    """
+    now = dt(2026, 8, 21, 12)
+    day_trip = {DATA_TRIPS: [seg(dt(2026, 8, 20, 10), dt(2026, 8, 20, 22))]}
+    assert trip_count(day_trip, now, 4) == 0
+    assert trip_count(day_trip, now, 12) == 1
+    assert days_by_year(day_trip, now, 12) == {2026: 1}
+    assert trip_count(day_trip, now, 23) == 0
+    overnight = {DATA_TRIPS: [seg(dt(2026, 8, 20, 22), dt(2026, 8, 21, 6))]}
+    assert trip_count(overnight, now, 23) == 1
+    assert days_by_year(overnight, now, 23) == {2026: 1}
+
+
+def test_judged_point_must_be_strictly_inside():
+    """Boundary nail: a point equal to start or end claims nothing.
+
+    (start, end) is open at both ends: departing at exactly 04:00:00 is
+    not yet a crossing, arriving exactly at 04:00:00 is not a night out
+    (nanosecond-level boundary; chosen for the cleanest rule).
+    """
+    now = dt(2026, 8, 21, 12)
+    starts_at_point = {DATA_TRIPS: [seg(dt(2026, 8, 20, 4), dt(2026, 8, 21, 20))]}
+    assert days_by_year(starts_at_point, now, 4) == {2026: 1}  # 8/21 only
+    ends_at_point = {DATA_TRIPS: [seg(dt(2026, 8, 20, 2), dt(2026, 8, 21, 4))]}
+    assert days_by_year(ends_at_point, now, 4) == {2026: 1}  # 8/20 only
+
+
+def test_hours_by_day_merges_same_day_segments():
+    """Two disjoint segments on one day sum their away hours."""
+    now = dt(2026, 8, 26, 23)
+    data = {
+        DATA_TRIPS: [
+            seg(dt(2026, 8, 26, 10), dt(2026, 8, 26, 12)),
+            seg(dt(2026, 8, 26, 15), dt(2026, 8, 26, 18)),
+        ]
+    }
+    assert hours_by_day(data, now) == {date(2026, 8, 26): 5.0}
+
+
+def test_hours_by_day_dst_day_is_25_hours():
+    """Day bounds follow the configured zone: fall-back day is 25h.
+
+    Same mechanism nail as undo_day's DST tests (R3 #7): the NY-local
+    11/1 fall-back day inside a spanning segment legitimately sums to
+    25.0 hours — the _day_bounds(now.tzinfo) day bounds, not stored
+    offsets, do the splitting.
+    """
+    try:
+        ny = ZoneInfo("America/New_York")
+    except ZoneInfoNotFoundError:
+        pytest.skip("tz database not available")
+    now = datetime(2026, 11, 2, 12, 0, tzinfo=ny)
+    data = {
+        DATA_TRIPS: [
+            {
+                TRIP_START: "2026-10-31T12:00:00-04:00",
+                TRIP_END: "2026-11-02T12:00:00-05:00",
+            }
+        ]
+    }
+    hours = hours_by_day(data, now)
+    assert hours[date(2026, 10, 31)] == 12.0
+    assert hours[date(2026, 11, 1)] == 25.0
+    assert hours[date(2026, 11, 2)] == 12.0
+
+
+def test_hours_by_day_zero_length_segment_is_empty():
+    """A zero-length segment contributes no hours anywhere."""
+    now = dt(2026, 8, 31, 10)
+    data = {DATA_TRIPS: [seg(now, now)]}
+    assert hours_by_day(data, now) == {}

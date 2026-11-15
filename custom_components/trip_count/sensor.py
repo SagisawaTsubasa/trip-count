@@ -18,7 +18,7 @@ from .logic import (
     days_by_year,
     longest_trip,
     trip_count,
-    trip_day_count,
+    trip_judged_day_count,
     trips_per_year,
 )
 
@@ -44,13 +44,19 @@ class TripCountYearSensor(TripCountEntity, SensorEntity):
 
     @property
     def native_value(self) -> StateType:
-        """Return the away days for the year."""
-        return days_by_year(self._manager.data, dt_util.now()).get(self._year, 0)
+        """Return the business days for the year."""
+        return days_by_year(
+            self._manager.data, dt_util.now(), self._manager.trip_judge_hour
+        ).get(self._year, 0)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return additional state attributes."""
-        return {"years": days_by_year(self._manager.data, dt_util.now())}
+        return {
+            "years": days_by_year(
+                self._manager.data, dt_util.now(), self._manager.trip_judge_hour
+            )
+        }
 
 
 class TripCountMonthSensor(TripCountEntity, SensorEntity):
@@ -68,15 +74,19 @@ class TripCountMonthSensor(TripCountEntity, SensorEntity):
 
     @property
     def native_value(self) -> StateType:
-        """Return the away days for the current month."""
+        """Return the business days in the current month."""
         now = dt_util.now()
-        return days_by_month(self._manager.data, now, now.year).get(now.month, 0)
+        return days_by_month(
+            self._manager.data, now, self._manager.trip_judge_hour, now.year
+        ).get(now.month, 0)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return the monthly breakdown of the current year."""
         now = dt_util.now()
-        months = days_by_month(self._manager.data, now, now.year)
+        months = days_by_month(
+            self._manager.data, now, self._manager.trip_judge_hour, now.year
+        )
         return {
             "months": {
                 f"{now.year}-{month:02d}": months.get(month, 0)
@@ -100,13 +110,19 @@ class TripCountTripsSensor(TripCountEntity, SensorEntity):
 
     @property
     def native_value(self) -> StateType:
-        """Return the total number of trips."""
-        return trip_count(self._manager.data)
+        """Return the number of business trips (segments crossing a point)."""
+        return trip_count(
+            self._manager.data, dt_util.now(), self._manager.trip_judge_hour
+        )
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return the per-year trip counts."""
-        return {"years": trips_per_year(self._manager.data)}
+        return {
+            "years": trips_per_year(
+                self._manager.data, dt_util.now(), self._manager.trip_judge_hour
+            )
+        }
 
 
 class TripCountLongestSensor(TripCountEntity, SensorEntity):
@@ -127,18 +143,18 @@ class TripCountLongestSensor(TripCountEntity, SensorEntity):
 
     @property
     def native_value(self) -> StateType:
-        """Return the number of days of the longest trip."""
+        """Return the business days of the longest business trip."""
         now = dt_util.now()
-        trip = longest_trip(self._manager.data, now)
+        trip = longest_trip(self._manager.data, now, self._manager.trip_judge_hour)
         if trip is None:
             return 0
-        return trip_day_count(trip, now)
+        return trip_judged_day_count(trip, now, self._manager.trip_judge_hour)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        """Return the start and end of the longest trip."""
+        """Return the start and end of the longest business trip."""
         now = dt_util.now()
-        trip = longest_trip(self._manager.data, now)
+        trip = longest_trip(self._manager.data, now, self._manager.trip_judge_hour)
         if trip is None:
             return {"start": None, "end": None}
         return {"start": trip.get(TRIP_START), "end": trip.get(TRIP_END)}
@@ -152,7 +168,7 @@ async def async_setup_entry(
     """Set up trip_count sensors from a config entry."""
     manager = hass.data[DOMAIN][entry.entry_id]
     now = dt_util.now()
-    years = set(days_by_year(manager.data, now))
+    years = set(days_by_year(manager.data, now, manager.trip_judge_hour))
     years.add(now.year)
 
     def add_year_sensors(new_years: list[int]) -> None:
