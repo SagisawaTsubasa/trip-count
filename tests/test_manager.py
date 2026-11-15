@@ -8,7 +8,6 @@ import asyncio
 import json
 import logging
 from datetime import date, timedelta
-from types import SimpleNamespace
 
 import pytest
 
@@ -61,26 +60,15 @@ def make_hass(tmp_path):
     # A bare HomeAssistant has no http component (hass.http is None);
     # async_setup_entry registers the web layer, so record what it asks
     # the (absent) http app to do instead of letting it crash on None.
-    # Recorded static configs are mirrored into a stub router whose
-    # resources() reports each url_path as canonical: web.py consults
-    # router.resources() to skip already-registered prefixes (trip-viz-124
-    # R2 #1 half-registration guard), mirroring aiohttp 3.13's
-    # StaticResource.canonical == the registered prefix.
-    class _StubRouter:
-        """Match aiohttp UrlDispatcher.resources() on the stub app."""
-
-        def __init__(self) -> None:
-            self.registered = []
-
-        def resources(self):
-            return [SimpleNamespace(canonical=url_path) for url_path in self.registered]
-
+    # No router stub (trip-viz-124 R3 #3): the R2 stub invented a fake
+    # resources()/canonical surface instead of using real aiohttp objects,
+    # so no gate ever exercised web.py's assumptions against the real
+    # router. web.py static bookkeeping is flags-based and never touches
+    # app.router, so the stub only records views and static configs.
     class _StubHttp:
         def __init__(self) -> None:
             self.views = []
             self.static_configs = []
-            self._router = _StubRouter()
-            self.app = SimpleNamespace(router=self._router)
 
         def register_view(self, view) -> None:
             """Match http.register_view(view)."""
@@ -89,9 +77,9 @@ def make_hass(tmp_path):
         async def async_register_static_paths(self, configs) -> None:
             """Match http.async_register_static_paths(configs)."""
             self.static_configs.extend(configs)
-            self._router.registered.extend(config.url_path for config in configs)
 
     hass.http = _StubHttp()
+    return hass
     return hass
 
 
@@ -671,15 +659,17 @@ def test_remove_entry_deletes_store_file(tmp_path):
     asyncio.run(scenario())
 
 
-def test_static_registration_skips_already_registered_prefixes(tmp_path):
-    """web.py never registers a static prefix the router already has.
+def test_static_registration_records_done_prefixes(tmp_path):
+    """web.py keeps an exact per-prefix ledger in flags["static_done"].
 
-    Nail for trip-viz-124 R2 #1 (half-registration window): a failed
-    registration call leaves the earlier prefix live with flags["static"]
-    unset, and aiohttp 3.13 accepts duplicate prefixes silently while
-    shadowing the duplicate behind the first resource (VM-verified). The
-    retry must skip what is already registered instead of stacking
-    duplicates.
+    Nail for trip-viz-124 R3 #1 (half-registration window): each
+    StaticPathConfig registers in its own all-or-nothing call and the
+    flags set is the only bookkeeping — no router introspection, so the
+    behavior cannot drift from aiohttp's resource shape (VM probe: a
+    real StaticResource's canonical equals the prefix, so the R2
+    introspection happened to work, but coupling the ledger to it still
+    required a stub inventing the surface — R3 #3). A retry after a
+    partial failure registers exactly the missing prefix.
     """
 
     async def scenario():
@@ -690,17 +680,16 @@ def test_static_registration_skips_already_registered_prefixes(tmp_path):
         await web_mod.async_setup_web(hass)
         first = [config.url_path for config in stub.static_configs]
         assert first == ["/trip_count", "/trip_count/www"], first
+        flags = hass.data[web_mod.WEB_DATA_KEY]
+        assert flags["static_done"] == {"/trip_count", "/trip_count/www"}
 
-        # Retry with the flag cleared (the aftermath of a failed call):
-        # both prefixes already live, nothing may be re-registered.
-        hass.data[web_mod.WEB_DATA_KEY]["static"] = False
+        # Retry with the ledger intact (entry reload): nothing re-registered.
         await web_mod.async_setup_web(hass)
         assert [config.url_path for config in stub.static_configs] == first
 
-        # Partial window: only /trip_count reached the router before the
-        # failure; the retry registers exactly the missing prefix.
-        hass.data[web_mod.WEB_DATA_KEY].clear()
-        stub._router.registered = ["/trip_count"]
+        # Partial window: only /trip_count got recorded before the second
+        # call failed; the retry registers exactly the missing prefix.
+        flags["static_done"] = {"/trip_count"}
         stub.static_configs.clear()
         await web_mod.async_setup_web(hass)
         assert [config.url_path for config in stub.static_configs] == [
