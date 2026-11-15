@@ -704,3 +704,70 @@ def test_hours_by_day_zero_length_segment_is_empty():
     now = dt(2026, 8, 31, 10)
     data = {DATA_TRIPS: [seg(now, now)]}
     assert hours_by_day(data, now) == {}
+
+
+def test_hours_attribute_to_local_days_across_offsets():
+    """A segment stored in another offset still lands on local days.
+
+    Nail for F-583: the HA timezone changed after the segment was
+    written (or a hand edit used another offset). The segment
+    22:00-23:30 UTC is local 9/1 06:00-07:30 (+08:00); the old
+    stored-offset start.date() scanned 8/31 and silently dropped the
+    1.5 hours and the whole 9/1 key.
+    """
+    now = dt(2026, 9, 1, 10)
+    data = {
+        DATA_TRIPS: [
+            {
+                TRIP_START: "2026-08-31T22:00:00+00:00",
+                TRIP_END: "2026-08-31T23:30:00+00:00",
+            }
+        ]
+    }
+    assert hours_by_day(data, now) == {date(2026, 9, 1): 1.5}
+    # Local 06:00-07:30 crosses no 04:00 point: plain outing.
+    assert days_by_year(data, now, 4) == {}
+    assert trip_count(data, now, 4) == 0
+
+
+def test_day_n_uses_local_date_across_offsets():
+    """day_n counts from the LOCAL wall date of the open segment.
+
+    The open segment starts 9/1 02:00 (+13:00 stored offset) = 8/31
+    21:00 local (+08:00): the old stored-offset date difference gave
+    day_n 0, the local date gives 1.
+    """
+    now = dt(2026, 8, 31, 21)
+    data = {DATA_TRIPS: [{"start": "2026-09-01T02:00:00+13:00", "end": None}]}
+    assert open_trip(data) is not None
+    assert current_trip_day_n(data, now) == 1
+
+
+def test_undo_day_matches_local_days_across_offsets():
+    """undo matches coverage by LOCAL days, not stored-offset days.
+
+    The segment 10:00-12:00 (-05:00) is local 8/31 23:00-9/1 01:00
+    (+08:00): undoing local 9/1 must hit it — the old stored dates
+    (8/31..8/31) rejected 9/1 and silently returned False, leaving an
+    unremovable away day.
+    """
+    now = dt(2026, 9, 1, 10)
+    data = {
+        DATA_TRIPS: [
+            {
+                TRIP_START: "2026-08-31T10:00:00-05:00",
+                TRIP_END: "2026-08-31T12:00:00-05:00",
+            }
+        ]
+    }
+    # Local attribution before the undo: two days share the segment.
+    assert hours_by_day(data, now) == {
+        date(2026, 8, 31): 1.0,
+        date(2026, 9, 1): 1.0,
+    }
+    assert undo_day(data, date(2026, 9, 1), now) is True
+    trips = data[DATA_TRIPS]
+    assert len(trips) == 1
+    # The remaining segment must end at local 8/31 23:59:59.999999.
+    end = datetime.fromisoformat(trips[0][TRIP_END])
+    assert end.date() == date(2026, 8, 31)

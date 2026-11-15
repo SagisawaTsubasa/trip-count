@@ -30,8 +30,9 @@ function parseInstant(s) {
     /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?(\.\d+)?(Z|[+-]\d{2}:\d{2})?$/,
   );
   if (!m) return NaN;
-  const [, y, mo, d, h, mi, sec, , tz] = m;
+  const [, y, mo, d, h, mi, sec, frac, tz] = m;
   let ms = Date.UTC(+y, +mo - 1, +d, +h, +mi, +(sec || 0));
+  if (frac) ms += Math.round(Number("0" + frac) * 1000);
   if (tz && tz !== "Z") {
     const sign = tz[0] === "-" ? -1 : 1;
     ms -= sign * (+tz.slice(1, 3) * 3600 + +tz.slice(-2) * 60) * 1000;
@@ -70,8 +71,10 @@ function judgedDays(startMs, endMs) {
 export function createMockHass({ trips, now, base } = {}) {
   const state = (trips || []).map((t) => ({ ...t }));
   // Verbatim pass-through (fixture format included) so the DOM tests can
-  // diff payload.now against the fixture byte for byte.
-  const nowISO = now ?? new Date().toISOString();
+  // diff payload.now against the fixture byte for byte. A dev page may
+  // hand us a Date object (F-589): normalize before parseInstant sees it.
+  const nowISO =
+    now instanceof Date ? now.toISOString() : (now ?? new Date().toISOString());
   const origin =
     base ?? (typeof location === "undefined" ? "http://ha.local/" : location.href);
 
@@ -136,10 +139,13 @@ export function createMockHass({ trips, now, base } = {}) {
         ) + 1
       : null;
     const round2 = (h) => Math.round(h * 100) / 100;
+    // years_hours sums the ALREADY-ROUNDED per-day values, matching
+    // logic.hours_by_year (round per day, then add — F-592; summing the
+    // raw hours diverged by a cent on 20-minute segments).
     const yearHours = {};
     for (const [iso, h] of Object.entries(dayHours)) {
       const yy = +iso.slice(0, 4);
-      yearHours[yy] = (yearHours[yy] || 0) + h;
+      yearHours[yy] = (yearHours[yy] || 0) + round2(h);
     }
     return {
       ok: true,

@@ -357,6 +357,59 @@ function statNum(el, index) {
   );
   el.remove();
 }
+// -- F-584/F-588: hours-only year reachable + all four heat tiers --------
+{
+  const mock = createMockHass({ trips: fixtureTrips(), now: NOW });
+  const el = mountPanel(mock);
+  await until(
+    () => el.shadowRoot && el.shadowRoot.querySelector(".stats"),
+    "f584 stats",
+  );
+  // 2024 has only same-day outings: absent from the business years, but
+  // the years_hours union must keep it in the nav (F-584).
+  el._viewYear = 2024;
+  el._viewMonth = 2; // March
+  el._render();
+  await tick();
+  const nums = el.shadowRoot.querySelectorAll(".stat .num");
+  assert.ok(
+    nums[0].textContent.startsWith("8.33"),
+    `2024 away hours: ${nums[0].textContent}`,
+  );
+  assert.ok(
+    nums[1].textContent.startsWith("0"),
+    `2024 business days: ${nums[1].textContent}`,
+  );
+  const dayCell = (m, d) =>
+    el.shadowRoot.querySelectorAll(".monthcol")[m].children[d];
+  const mar5 = dayCell(2, 5); // 2024-03-05, 2h
+  assert.ok(mar5.classList.contains("on"), "2024-03-05 shaded");
+  assert.ok(mar5.classList.contains("lvl1"), "2h is lvl1");
+  const jun10 = dayCell(5, 10); // 2024-06-10, 6h
+  assert.ok(jun10.classList.contains("on"), "2024-06-10 shaded");
+  assert.ok(jun10.classList.contains("lvl2"), "6h is lvl2");
+  // The remaining two tiers hit on 2026 data: 10h -> lvl3, 12h -> lvl4.
+  el._viewYear = 2026;
+  el._viewMonth = 8; // September
+  el._render();
+  await tick();
+  const sep1 = el.shadowRoot.querySelectorAll(".monthcol")[8].children[1];
+  assert.ok(sep1.classList.contains("lvl3"), "10h is lvl3");
+  const aug26 = el.shadowRoot.querySelectorAll(".monthcol")[7].children[26];
+  assert.ok(aug26.classList.contains("lvl4"), "12h is lvl4");
+  // The five stat labels carry the two-layer split (label order nail).
+  const labels = [...el.shadowRoot.querySelectorAll(".stat .lbl")].map(
+    (n) => n.textContent,
+  );
+  assert.deepEqual(labels, [
+    "2026 年离家小时",
+    "2026 年出差天数",
+    "2026 年出差次数",
+    "最长单次",
+    "9 月出差天数",
+  ]);
+  el.remove();
+}
 
 // -- dev server static mapping (panel + card assets, R1 #7) --------------
 async function startServe() {

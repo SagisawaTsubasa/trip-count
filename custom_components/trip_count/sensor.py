@@ -27,11 +27,15 @@ if TYPE_CHECKING:
 
 
 class TripCountYearSensor(TripCountEntity, SensorEntity):
-    """Sensor for the number of away days in a specific year."""
+    """Sensor for the business days of a year (judge-point days)."""
 
     _attr_icon = "mdi:calendar-month-outline"
     _attr_native_unit_of_measurement = "d"
-    _attr_state_class = SensorStateClass.TOTAL
+    # undo_day and judge_hour changes make this value DROPPABLE, so it is
+    # a gauge, not a monotonic total: TOTAL would make the statistics
+    # engine treat every decrease as a meter reset and sum the running
+    # maxima (same rule as the longest sensor below).
+    _attr_state_class = SensorStateClass.MEASUREMENT
     _attr_translation_key = "year_days"
 
     def __init__(self, manager: "TripCountData", year: int) -> None:
@@ -60,11 +64,12 @@ class TripCountYearSensor(TripCountEntity, SensorEntity):
 
 
 class TripCountMonthSensor(TripCountEntity, SensorEntity):
-    """Sensor for the number of away days in the current month."""
+    """Sensor for the business days in the current month."""
 
     _attr_icon = "mdi:calendar-today-outline"
     _attr_native_unit_of_measurement = "d"
-    _attr_state_class = SensorStateClass.TOTAL
+    # Droppable gauge — see TripCountYearSensor.
+    _attr_state_class = SensorStateClass.MEASUREMENT
     _attr_translation_key = "month_days"
 
     def __init__(self, manager: "TripCountData") -> None:
@@ -96,11 +101,13 @@ class TripCountMonthSensor(TripCountEntity, SensorEntity):
 
 
 class TripCountTripsSensor(TripCountEntity, SensorEntity):
-    """Sensor for the total number of recorded trips."""
+    """Sensor for the number of business trips (point-crossing segments)."""
 
     _attr_icon = "mdi:bag-suitcase-outline"
-    _attr_native_unit_of_measurement = "次"
-    _attr_state_class = SensorStateClass.TOTAL
+    # No unit: a hard-coded Chinese unit would leak into non-zh UIs, and
+    # the translated name already says 出差次数 / Business trips.
+    # Droppable gauge — see TripCountYearSensor.
+    _attr_state_class = SensorStateClass.MEASUREMENT
     _attr_translation_key = "trips"
 
     def __init__(self, manager: "TripCountData") -> None:

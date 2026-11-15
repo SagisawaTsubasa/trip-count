@@ -289,18 +289,23 @@ def test_real_static_resource_canonical_is_prefix(tmp_path):
     assert resource.canonical == "/trip_count"
 
 
-def test_data_view_open_trip_full_shape(tmp_path):
+def test_data_view_open_trip_full_shape(tmp_path, monkeypatch):
     """GET /data pins the OPEN-segment wire shape (F-567) + hours map.
 
     The R2 full-shape nail only exercised a CLOSED segment; open trips
     ride different branches (open_trip dict, day_n, open-ended longest)
     and hours/years_hours are the heatmap's only data source. A dropped
     branch or renamed key must turn red here, not in a browser.
+    The clock is frozen at noon (F-591): on the real clock a run in
+    the first ~18s after midnight rounds today's few covered seconds
+    to 0.0 and this nail would flake once a day in CI.
     """
+    fixed = dt_util.now().replace(hour=12, minute=0, second=0, microsecond=0)
+    monkeypatch.setattr(dt_util, "now", lambda: fixed)
 
     async def scenario():
         hass, manager = await _setup_manager(tmp_path)
-        now = dt_util.now()
+        now = fixed
         manager.data[DATA_TRIPS] = [
             {"start": (now - timedelta(days=2)).isoformat(), "end": None}
         ]
@@ -324,6 +329,39 @@ def test_data_view_open_trip_full_shape(tmp_path):
             for val in body["hours"].values():
                 assert isinstance(val, (int, float)) and val > 0
             assert body["years_hours"], "years_hours must not be empty"
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
+
+
+def test_data_view_uses_configured_judge_hour(tmp_path):
+    """The payload derivation reads the CONFIGURED judge hour (F-590).
+
+    A 10:00-22:00 same-day segment is a plain outing at the default
+    4:00 but a business trip at 12:00. Hard-wiring web.py back to the
+    default would keep every default-hour test green — this flips.
+    """
+
+    async def scenario():
+        hass, manager = await _setup_manager(tmp_path)
+        manager.trip_judge_hour = 12
+        base = dt_util.now().replace(minute=0, second=0, microsecond=0)
+        manager.data[DATA_TRIPS] = [
+            {
+                "start": base.replace(hour=10).isoformat(),
+                "end": base.replace(hour=22).isoformat(),
+            }
+        ]
+        client = await _make_client(hass)
+        try:
+            resp = await client.get(f"{API_BASE}/data")
+            assert resp.status == 200
+            body = await resp.json()
+            assert body["trip_count"] == 1
+            assert body["years"][str(base.year)] == 1
+            assert body["longest"]["days"] == 1
+            assert body["hours"] == {base.date().isoformat(): 12.0}
         finally:
             await client.close()
 

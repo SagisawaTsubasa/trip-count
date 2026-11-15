@@ -229,7 +229,16 @@ class TripCountPage extends HTMLElement {
   }
 
   _yearsAvailable(now) {
-    const years = new Set(Object.keys(this._payload?.years || {}).map(Number));
+    // Union of business years AND away-hours years (F-584): a year with
+    // only same-day outings has hours but no judge points — it must stay
+    // reachable in the nav, and undoing a year's last business day must
+    // not yank the view back to the current year.
+    const years = new Set(
+      [
+        ...Object.keys(this._payload?.years || {}),
+        ...Object.keys(this._payload?.years_hours || {}),
+      ].map(Number),
+    );
     years.add(now.getFullYear());
     return [...years].sort((a, b) => a - b);
   }

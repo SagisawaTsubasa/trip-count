@@ -84,6 +84,56 @@ class _TripCountStore(Store[dict[str, Any]]):
         raise NotImplementedError
 
 
+def _read_judge_hour(entry: ConfigEntry) -> int:
+    """Read the trip decision point from options with loud repair (F-586).
+
+    Hand-edited options are untrusted input: a non-int warns and falls
+    back to the default, an out-of-range int clamps — the SAME reader
+    backs the options-form default, so a bad stored value can always be
+    fixed through the UI instead of bricking the form with a ValueError.
+    """
+    raw = entry.options.get(
+        CONF_TRIP_JUDGE_HOUR,
+        entry.data.get(CONF_TRIP_JUDGE_HOUR, DEFAULT_TRIP_JUDGE_HOUR),
+    )
+    try:
+        hour = int(raw)
+    except (TypeError, ValueError):
+        _LOGGER.warning(
+            "trip_count: invalid trip_judge_hour %r, using default %s",
+            raw,
+            DEFAULT_TRIP_JUDGE_HOUR,
+        )
+        hour = DEFAULT_TRIP_JUDGE_HOUR
+    if not 0 <= hour <= 23:
+        _LOGGER.warning(
+            "trip_count: trip_judge_hour %s outside 0-23, clamping",
+            hour,
+        )
+        return min(max(hour, 0), 23)
+    return hour
+
+
+def _read_cleanable_reset(entry: ConfigEntry) -> bool:
+    """Read the cleanable auto-reset flag; non-bool warns and falls back.
+
+    bool("false") is True — a hand-edited string must not silently flip
+    the switch semantics (F-586).
+    """
+    raw = entry.options.get(
+        CONF_CLEANABLE_RESET,
+        entry.data.get(CONF_CLEANABLE_RESET, DEFAULT_CLEANABLE_RESET),
+    )
+    if isinstance(raw, bool):
+        return raw
+    _LOGGER.warning(
+        "trip_count: invalid cleanable_reset %r, using default %s",
+        raw,
+        DEFAULT_CLEANABLE_RESET,
+    )
+    return DEFAULT_CLEANABLE_RESET
+
+
 class TripCountData:
     """Runtime data manager for a trip_count config entry."""
 
@@ -139,36 +189,11 @@ class TripCountData:
             self._dirty = True
         self.data.setdefault(DATA_CLEANABLE, False)
         self.data.setdefault(DATA_CLEANABLE_UNTIL, None)
-        self.cleanable_reset = bool(
-            self.entry.options.get(
-                CONF_CLEANABLE_RESET,
-                self.entry.data.get(CONF_CLEANABLE_RESET, DEFAULT_CLEANABLE_RESET),
-            )
-        )
-        # The decision point is options-configurable (plan decision #5).
-        # Hand-edited options are untrusted input: a non-int warns and
-        # falls back to the default, an out-of-range int clamps — both
-        # loudly, never silently.
-        raw_hour = self.entry.options.get(
-            CONF_TRIP_JUDGE_HOUR,
-            self.entry.data.get(CONF_TRIP_JUDGE_HOUR, DEFAULT_TRIP_JUDGE_HOUR),
-        )
-        try:
-            judge_hour = int(raw_hour)
-        except (TypeError, ValueError):
-            _LOGGER.warning(
-                "trip_count: invalid trip_judge_hour %r, using default %s",
-                raw_hour,
-                DEFAULT_TRIP_JUDGE_HOUR,
-            )
-            judge_hour = DEFAULT_TRIP_JUDGE_HOUR
-        if not 0 <= judge_hour <= 23:
-            _LOGGER.warning(
-                "trip_count: trip_judge_hour %s outside 0-23, clamping",
-                judge_hour,
-            )
-            judge_hour = min(max(judge_hour, 0), 23)
-        self.trip_judge_hour = judge_hour
+        # Shared readers apply the untrusted-input policy (warn + repair)
+        # to BOTH the runtime and the options-form defaults (F-586), so a
+        # hand-edited bad value can always be fixed through the UI.
+        self.trip_judge_hour = _read_judge_hour(self.entry)
+        self.cleanable_reset = _read_cleanable_reset(self.entry)
         self._unsub_interval = async_track_time_interval(
             self.hass, self._periodic, timedelta(seconds=UPDATE_INTERVAL)
         )
