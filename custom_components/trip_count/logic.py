@@ -506,13 +506,25 @@ def mark_day(data: dict, day: date, now: datetime) -> bool:
         raise FutureDayError("cannot mark a day in the future")
     trips = data.setdefault(DATA_TRIPS, [])
     tz = now.tzinfo
+    # "Already covered" must ask the SAME question the panel asks: the
+    # day's away hours rounded to 2 decimals — hours_by_day's exact
+    # recipe. The old date-interval check also refused days whose only
+    # coverage rounds to 0.00h (tolerance-clamped zero-length segments,
+    # segments ending seconds after midnight): the panel showed them
+    # grey, offered mark_day, and the click silently did nothing — the
+    # day was permanently unmarkable (F-639).
+    day_start, day_end = _day_bounds(day, now.tzinfo)
+    covered = 0.0
     for trip in trips:
         bounds = _segment_bounds(trip, now)
-        if bounds is not None and _local_date(bounds[0], tz) <= day <= _local_date(
-            bounds[1], tz
-        ):
-            return False
-    day_start, day_end = _day_bounds(day, now.tzinfo)
+        if bounds is None:
+            continue
+        lo = max(bounds[0], day_start)
+        hi = min(bounds[1], day_end)
+        if hi > lo:
+            covered += hi.timestamp() - lo.timestamp()
+    if round(covered / 3600, 2) > 0:
+        return False
     # Backfilling today must never write a future end: ``now`` is the upper
     # bound, so the next normalize_trips run does not clamp our own write.
     day_end = min(day_end, now)
