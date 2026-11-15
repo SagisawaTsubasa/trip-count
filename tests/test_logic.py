@@ -861,6 +861,7 @@ def test_mark_day_prev_match_uses_local_days():
     end = datetime.fromisoformat(trips[0][TRIP_END])
     assert end.date() == date(2026, 8, 28)
 
+
 def test_mark_day_not_blocked_by_zero_hour_days():
     """mark_day uses the HOURS threshold, not the date interval (F-639).
 
