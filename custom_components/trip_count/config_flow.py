@@ -13,13 +13,8 @@ from homeassistant.config_entries import (
 from homeassistant.core import callback
 from homeassistant.helpers import selector
 
-from .const import (
-    CONF_CLEANABLE_RESET,
-    CONF_TRIP_JUDGE_HOUR,
-    DEFAULT_CLEANABLE_RESET,
-    DEFAULT_TRIP_JUDGE_HOUR,
-    DOMAIN,
-)
+from . import _read_cleanable_reset, _read_judge_hour
+from .const import CONF_CLEANABLE_RESET, CONF_TRIP_JUDGE_HOUR, DOMAIN
 
 
 class TripCountConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -66,25 +61,14 @@ class TripCountOptionsFlow(OptionsFlow):
                 {
                     vol.Required(
                         CONF_CLEANABLE_RESET,
-                        default=bool(
-                            self.config_entry.options.get(
-                                CONF_CLEANABLE_RESET,
-                                self.config_entry.data.get(
-                                    CONF_CLEANABLE_RESET, DEFAULT_CLEANABLE_RESET
-                                ),
-                            )
-                        ),
+                        # Same reader as the runtime: a bad stored value
+                        # warns and falls back instead of throwing, so the
+                        # options form is always openable to fix it (F-586).
+                        default=_read_cleanable_reset(self.config_entry),
                     ): selector.BooleanSelector(),
                     vol.Required(
                         CONF_TRIP_JUDGE_HOUR,
-                        default=int(
-                            self.config_entry.options.get(
-                                CONF_TRIP_JUDGE_HOUR,
-                                self.config_entry.data.get(
-                                    CONF_TRIP_JUDGE_HOUR, DEFAULT_TRIP_JUDGE_HOUR
-                                ),
-                            )
-                        ),
+                        default=_read_judge_hour(self.config_entry),
                     ): selector.NumberSelector(
                         selector.NumberSelectorConfig(
                             min=0,

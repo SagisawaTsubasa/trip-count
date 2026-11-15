@@ -81,6 +81,20 @@ def _day_bounds(day: date, tz: tzinfo | None) -> tuple[datetime, datetime]:
     )
 
 
+def _local_date(value: datetime, tz: tzinfo | None) -> date:
+    """Wall-calendar date of an instant in ``tz`` (the configured zone).
+
+    Segments carry the offset of the moment they were written; if the HA
+    timezone changed since (or a hand edit wrote another offset) the
+    stored wall date and the configured-zone wall date disagree. Every
+    day attribution (hours, judge points, day_n, mark/undo matching)
+    must ask the configured zone, never the stored offset (F-583).
+    """
+    if tz is None:
+        return value.date()
+    return value.astimezone(tz).date()
+
+
 def _parse_entry(item: object, tz: tzinfo | None) -> dict | None:
     """Parse one storage entry into a canonical segment, or None if malformed."""
     if not isinstance(item, dict):
@@ -282,7 +296,7 @@ def _trip_judged_days(trip: dict, now: datetime, judge_hour: int) -> set[date]:
         return set()
     start, end = bounds
     days: set[date] = set()
-    day = start.date()
+    day = _local_date(start, now.tzinfo)
     while True:
         point = datetime.combine(day, time(judge_hour), tzinfo=now.tzinfo)
         if point >= end:
@@ -318,8 +332,8 @@ def hours_by_day(data: dict, now: datetime) -> dict[date, float]:
         if bounds is None:
             continue
         start, end = bounds
-        day = start.date()
-        last = end.date()
+        day = _local_date(start, now.tzinfo)
+        last = _local_date(end, now.tzinfo)
         while day <= last:
             day_start, day_end = _day_bounds(day, now.tzinfo)
             lo = max(start, day_start)
@@ -433,7 +447,7 @@ def current_trip_day_n(data: dict, now: datetime) -> int | None:
     start = _parse_datetime(trip.get(TRIP_START))
     if start is None:
         return None
-    return (now.date() - start.date()).days + 1
+    return (now.date() - _local_date(start, now.tzinfo)).days + 1
 
 
 def start_open_trip(data: dict, now: datetime) -> bool:
@@ -463,16 +477,16 @@ def close_open_trip(data: dict, now: datetime) -> bool:
     return True
 
 
-def _start_date(trip: dict) -> date | None:
-    """Return the start date of a segment."""
+def _start_date(trip: dict, tz: tzinfo | None) -> date | None:
+    """Return the segment start's wall-calendar date in ``tz``."""
     start = _parse_datetime(trip.get(TRIP_START))
-    return start.date() if start is not None else None
+    return _local_date(start, tz) if start is not None else None
 
 
-def _end_date(trip: dict) -> date | None:
-    """Return the end date of a closed segment, or None for open segments."""
+def _end_date(trip: dict, tz: tzinfo | None) -> date | None:
+    """Return the closed segment end's wall-calendar date in ``tz``."""
     end = _parse_datetime(trip.get(TRIP_END))
-    return end.date() if end is not None else None
+    return _local_date(end, tz) if end is not None else None
 
 
 def mark_day(data: dict, day: date, now: datetime) -> bool:
@@ -484,9 +498,12 @@ def mark_day(data: dict, day: date, now: datetime) -> bool:
     if day > now.date():
         raise FutureDayError("cannot mark a day in the future")
     trips = data.setdefault(DATA_TRIPS, [])
+    tz = now.tzinfo
     for trip in trips:
         bounds = _segment_bounds(trip, now)
-        if bounds is not None and bounds[0].date() <= day <= bounds[1].date():
+        if bounds is not None and _local_date(bounds[0], tz) <= day <= _local_date(
+            bounds[1], tz
+        ):
             return False
     day_start, day_end = _day_bounds(day, now.tzinfo)
     # Backfilling today must never write a future end: ``now`` is the upper
@@ -495,14 +512,14 @@ def mark_day(data: dict, day: date, now: datetime) -> bool:
     prev = None
     nxt = None
     for trip in trips:
-        if trip.get(TRIP_END) is not None and _end_date(trip) == day - timedelta(
+        if trip.get(TRIP_END) is not None and _end_date(trip, tz) == day - timedelta(
             days=1
         ):
             prev = trip
         # Pick the earliest start among the day+1 segments: pulling a later
         # same-day start back to day 00:00 would swallow an earlier
         # same-day segment and shift the trip count across a restart.
-        if _start_date(trip) == day + timedelta(days=1) and (
+        if _start_date(trip, tz) == day + timedelta(days=1) and (
             nxt is None or _start_key(trip) < _start_key(nxt)
         ):
             nxt = trip
@@ -531,24 +548,31 @@ def undo_day(data: dict, day: date, now: datetime) -> bool:
     if day > now.date():
         raise FutureDayError("cannot undo a day in the future")
     trips = data.setdefault(DATA_TRIPS, [])
+    tz = now.tzinfo
     current = open_trip(data)
     if current is not None:
         start = _parse_datetime(current[TRIP_START])
-        if start is not None and start.date() <= day <= now.date():
+        if start is not None and _local_date(start, tz) <= day <= now.date():
             raise OpenTripDayError("day is inside the currently open trip")
     changed = False
     for trip in list(trips):
         start = _parse_datetime(trip.get(TRIP_START))
         end = _parse_datetime(trip.get(TRIP_END))
-        if start is None or end is None or not start.date() <= day <= end.date():
+        if (
+            start is None
+            or end is None
+            or not _local_date(start, tz) <= day <= _local_date(end, tz)
+        ):
             continue
-        if start.date() == end.date():
+        start_day = _local_date(start, tz)
+        end_day = _local_date(end, tz)
+        if start_day == end_day:
             trips.remove(trip)
-        elif start.date() == day:
+        elif start_day == day:
             trip[TRIP_START] = _day_bounds(day + timedelta(days=1), now.tzinfo)[
                 0
             ].isoformat()
-        elif end.date() == day:
+        elif end_day == day:
             trip[TRIP_END] = _day_bounds(day - timedelta(days=1), now.tzinfo)[
                 1
             ].isoformat()

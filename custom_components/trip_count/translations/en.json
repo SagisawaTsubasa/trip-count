@@ -9,9 +9,9 @@
     },
     "sensor": {
       "longest_trip": { "name": "Longest single trip" },
-      "month_days": { "name": "Away days this month" },
+      "month_days": { "name": "Business-trip days this month" },
       "trips": { "name": "Business trips" },
-      "year_days": { "name": "{year} away days" }
+      "year_days": { "name": "{year} business-trip days" }
     },
     "switch": {
       "cleanable": { "name": "Cleanable" }

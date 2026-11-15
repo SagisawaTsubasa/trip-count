@@ -60,6 +60,14 @@ TRIPS = [
     {"start": "2026-08-26T08:00:00+08:00", "end": "2026-08-26T20:00:00+08:00"},
     {"start": "2025-12-30T09:00:00+08:00", "end": "2026-01-03T18:00:00+08:00"},
     {"start": "2026-08-28T09:00:00+08:00", "end": None},
+    # 2024: only same-day outings — the away-hours year that must stay
+    # reachable in the panel year nav WITHOUT appearing in the business
+    # years/months/trips (F-584), plus the heat-tier and rounding
+    # discriminator days (F-588/F-592): 2h -> lvl1, 6h -> lvl2,
+    # 20min -> 0.33h.
+    {"start": "2024-03-05T10:00:00+08:00", "end": "2024-03-05T12:00:00+08:00"},
+    {"start": "2024-06-10T09:00:00+08:00", "end": "2024-06-10T15:00:00+08:00"},
+    {"start": "2024-09-15T08:00:00+08:00", "end": "2024-09-15T08:20:00+08:00"},
 ]
 
 

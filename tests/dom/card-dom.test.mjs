@@ -126,7 +126,44 @@ const foot3 = card2025.shadowRoot.querySelector(".foot").textContent;
 assert.ok(foot3.includes("出差 1 次"), `2025 foot trips: ${foot3}`);
 assert.ok(foot3.includes("最长 4 天"), `2025 foot longest: ${foot3}`);
 
+const card2024 = document.createElement("trip-count-card");
+card2024.setConfig({
+  type: "custom:trip-count-card",
+  title: "2024 离家",
+  year: 2024,
+});
+document.body.appendChild(card2024);
+card2024.hass = mock;
+
+const head4 = await until(
+  () => card2024.shadowRoot && card2024.shadowRoot.querySelector(".head"),
+  "2024 head",
+);
+assert.equal(head4.querySelector(".title").textContent, "2024 离家");
+assert.ok(
+  card2024.shadowRoot.querySelector(".big").textContent.includes(
+    "0 天 / 2024"
+  ),
+  "2024 big is 0 business days (hours-only year, F-584)",
+);
+assert.equal(
+  card2024.shadowRoot.querySelectorAll(".daycell.on").length,
+  3,
+  "2024 away-hours cells",
+);
+assert.ok(
+  card2024.shadowRoot.querySelector(".daycell.on.lvl1"),
+  "lvl1 tier present in 2024 (2h/0.33h)",
+);
+assert.ok(
+  card2024.shadowRoot.querySelector(".daycell.on.lvl2"),
+  "lvl2 tier present in 2024 (6h)",
+);
+const foot4 = card2024.shadowRoot.querySelector(".foot").textContent;
+assert.ok(foot4.includes("出差 0 次"), `2024 foot trips: ${foot4}`);
+
 document.body.removeChild(defaultCard);
 document.body.removeChild(customCard);
 document.body.removeChild(card2025);
+document.body.removeChild(card2024);
 console.log("card DOM regressions OK");

@@ -925,3 +925,81 @@ def test_setup_web_registers_views_and_hub_page(tmp_path):
         assert list(hass.data[HUB_REGISTRY_KEY]) == [HUB_PAGE_ID]
 
     asyncio.run(scenario())
+
+
+def test_options_flow_survives_bad_options(tmp_path, caplog):
+    """A hand-edited bad options value must not brick the form (F-586).
+
+    The GET default shares the runtime reader: 'noon' falls back to 4
+    with a WARNING, a non-bool cleanable_reset falls back to True —
+    the options page stays openable so the value can be fixed in the
+    UI (the old bare int() raised ValueError on the GET itself).
+    """
+
+    async def scenario():
+        hass = make_hass(tmp_path)
+        entry = StubEntry()
+        entry.options = {
+            CONF_TRIP_JUDGE_HOUR: "noon",
+            CONF_CLEANABLE_RESET: "false",
+        }
+
+        class FakeConfigEntries:
+            def async_get_known_entry(self, entry_id):
+                """Match ConfigEntries.async_get_known_entry(entry_id)."""
+                return entry
+
+        hass.config_entries = FakeConfigEntries()
+        flow = TripCountOptionsFlow()
+        flow.hass = hass
+        flow.handler = entry.entry_id
+        with caplog.at_level(logging.WARNING):
+            shown = await flow.async_step_init(None)
+        defaults = {key.schema: key.default for key in shown["data_schema"].schema}
+        assert defaults[CONF_TRIP_JUDGE_HOUR] == 4
+        assert defaults[CONF_CLEANABLE_RESET] is True
+        assert "invalid trip_judge_hour" in caplog.text
+        assert "invalid cleanable_reset" in caplog.text
+
+    asyncio.run(scenario())
+
+
+def test_sensors_consume_trip_judge_hour():
+    """Sensors read the CONFIGURED judge hour, not the default (F-590).
+
+    A 10:00-22:00 same-day segment is a plain outing at 4:00 but a
+    business trip at 12:00: if any sensor stopped forwarding
+    manager.trip_judge_hour and fell back to the default, this flips.
+    """
+
+    from types import SimpleNamespace
+
+    from custom_components.trip_count.logic import DATA_TRIPS
+    from custom_components.trip_count.sensor import TripCountYearSensor
+
+    segment = [
+        {
+            "start": "2026-08-20T10:00:00+08:00",
+            "end": "2026-08-20T22:00:00+08:00",
+        }
+    ]
+    manager12 = SimpleNamespace(
+        entry=StubEntry(), data={DATA_TRIPS: segment}, trip_judge_hour=12
+    )
+    assert TripCountYearSensor(manager12, 2026).native_value == 1
+    manager4 = SimpleNamespace(
+        entry=StubEntry(), data={DATA_TRIPS: segment}, trip_judge_hour=4
+    )
+    assert TripCountYearSensor(manager4, 2026).native_value == 0
+    # F-585 nail: the droppable stats are gauges, never monotonic totals.
+    from custom_components.trip_count.sensor import (
+        TripCountMonthSensor,
+        TripCountTripsSensor,
+    )
+
+    for sensor in (
+        TripCountYearSensor(manager4, 2026),
+        TripCountMonthSensor(manager4),
+        TripCountTripsSensor(manager4),
+    ):
+        assert sensor.state_class == "measurement", type(sensor).__name__
