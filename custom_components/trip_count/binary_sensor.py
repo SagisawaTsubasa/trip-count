@@ -3,10 +3,7 @@
 from typing import TYPE_CHECKING, Any
 
 import homeassistant.util.dt as dt_util
-from homeassistant.components.binary_sensor import (
-    BinarySensorDeviceClass,
-    BinarySensorEntity,
-)
+from homeassistant.components.binary_sensor import BinarySensorEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -20,9 +17,15 @@ if TYPE_CHECKING:
 
 
 class TripCountTripBinarySensor(TripCountEntity, BinarySensorEntity):
-    """Binary sensor reporting whether a trip segment is currently open."""
+    """Binary sensor reporting whether an away segment is currently open.
 
-    _attr_device_class = BinarySensorDeviceClass.PRESENCE
+    No device_class on purpose: the two-layer model records EVERY away
+    segment (groceries included), so ``is_on`` means "away from home",
+    which is the REVERSE of the PRESENCE convention (HA 2026.1.3 source:
+    "On means home, Off means away") — keeping it made the UI state
+    translation claim the opposite of the actual state.
+    """
+
     _attr_icon = "mdi:home-export-outline"
     _attr_translation_key = "trip_active"
 

@@ -1,7 +1,7 @@
 {
   "entity": {
     "binary_sensor": {
-      "trip_active": { "name": "On a business trip" }
+      "trip_active": { "name": "Away from home" }
     },
     "button": {
       "back": { "name": "Back" },
@@ -21,7 +21,7 @@
     "step": {
       "user": {
         "title": "Business Trip Tracker",
-        "description": "Record business trips with two buttons: press Depart when leaving and Back when returning home. Each day inside a trip segment counts as one away day; a same-day round trip counts as 1 day."
+        "description": "Record away time with two buttons: press Depart when leaving and Back when returning home. Every away period is recorded; a segment counts as a business trip only when it crosses the decision point (default 4:00, configurable in options) — a same-day round trip is a plain outing. The heatmap tracks away hours for all segments."
       }
     },
     "abort": {
@@ -44,7 +44,8 @@
       "init": {
         "title": "Business Trip Tracker options",
         "data": {
-          "cleanable_reset": "Auto-reset the cleanable switch after 48 hours"
+          "cleanable_reset": "Auto-reset the cleanable switch after 48 hours",
+          "trip_judge_hour": "Business-trip decision point hour (0-23, default 4:00): a segment crossing it counts as a business trip; a same-day round trip does not"
         }
       }
     }

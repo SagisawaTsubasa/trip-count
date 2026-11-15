@@ -13,7 +13,13 @@ from homeassistant.config_entries import (
 from homeassistant.core import callback
 from homeassistant.helpers import selector
 
-from .const import CONF_CLEANABLE_RESET, DEFAULT_CLEANABLE_RESET, DOMAIN
+from .const import (
+    CONF_CLEANABLE_RESET,
+    CONF_TRIP_JUDGE_HOUR,
+    DEFAULT_CLEANABLE_RESET,
+    DEFAULT_TRIP_JUDGE_HOUR,
+    DOMAIN,
+)
 
 
 class TripCountConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -48,8 +54,11 @@ class TripCountOptionsFlow(OptionsFlow):
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Update the cleanable switch auto-reset option."""
+        """Update options (cleanable auto-reset + trip decision point)."""
         if user_input is not None:
+            # Both schema fields travel in user_input and land as a whole,
+            # so the GET defaults and the POST write-back always mirror
+            # (no dead keys, no partial overwrite — ledger rule R3).
             return self.async_create_entry(data=user_input)
         return self.async_show_form(
             step_id="init",
@@ -66,6 +75,24 @@ class TripCountOptionsFlow(OptionsFlow):
                             )
                         ),
                     ): selector.BooleanSelector(),
+                    vol.Required(
+                        CONF_TRIP_JUDGE_HOUR,
+                        default=int(
+                            self.config_entry.options.get(
+                                CONF_TRIP_JUDGE_HOUR,
+                                self.config_entry.data.get(
+                                    CONF_TRIP_JUDGE_HOUR, DEFAULT_TRIP_JUDGE_HOUR
+                                ),
+                            )
+                        ),
+                    ): selector.NumberSelector(
+                        selector.NumberSelectorConfig(
+                            min=0,
+                            max=23,
+                            step=1,
+                            mode=selector.NumberSelectorMode.BOX,
+                        )
+                    ),
                 }
             ),
         )

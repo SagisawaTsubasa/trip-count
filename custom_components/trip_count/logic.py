@@ -1,10 +1,16 @@
-"""Pure segment model for the trip_count integration.
+"""Pure segment model for the trip_count integration (two-layer model).
 
-A trip is a segment opened by the depart button and closed by the back
-button. Every calendar day covered by a segment counts as one away day, so a
-same-day round trip counts as one day. The segment list stored under ``trips``
-is the single source of truth; all statistics (days per year, days per month,
-trip counts, longest trip) are derived at read time and never stored.
+The segment list stored under ``trips`` is the single source of truth: the
+depart/back buttons (or services) open and close segments, and EVERY segment
+is recorded regardless of its purpose — a 20-minute grocery run and a 3-day
+business trip are both segments (registration is decoupled from
+classification). Business-trip classification is derived at read time: a
+segment is a business trip iff it crosses the decision point
+(``judge_hour``:00 local wall clock, default 4:00, options-configurable),
+and each crossed point marks its own calendar day as one business day. All
+statistics (days per year/month, trip counts, longest trip) are derived at
+read time and never stored; ``hours_by_day`` derives the away hours per day
+over ALL segments (the heatmap source).
 
 This module intentionally does not import Home Assistant so that it can be
 unit tested with a plain Python interpreter.
@@ -261,32 +267,116 @@ def iter_marked_dates(trips: list[dict], now: datetime) -> Iterable[date]:
             current += timedelta(days=1)
 
 
-def days_by_year(data: dict, now: datetime) -> dict[int, int]:
-    """Return the number of marked days per year, derived at read time."""
-    counts: dict[int, int] = {}
-    for day in iter_marked_dates(data.get(DATA_TRIPS, []), now):
-        counts[day.year] = counts.get(day.year, 0) + 1
-    return counts
+def _trip_judged_days(trip: dict, now: datetime, judge_hour: int) -> set[date]:
+    """Return the business days a segment claims via decision points.
+
+    The decision point is ``judge_hour``:00 local wall clock in the
+    timezone of ``now`` (the configured HA zone — the same mechanism as
+    _day_bounds, so a DST transition never shifts it). A point strictly
+    inside the segment (start < point < end) marks its own calendar day
+    as one business day: a same-day round trip covers no point (a plain
+    outing), while every overnight segment crosses at least one.
+    """
+    bounds = _segment_bounds(trip, now)
+    if bounds is None:
+        return set()
+    start, end = bounds
+    days: set[date] = set()
+    day = start.date()
+    while True:
+        point = datetime.combine(day, time(judge_hour), tzinfo=now.tzinfo)
+        if point >= end:
+            break
+        if point > start:
+            days.add(day)
+        day += timedelta(days=1)
+    return days
 
 
-def days_by_month(data: dict, now: datetime, year: int) -> dict[int, int]:
-    """Return the number of marked days per month of the given year."""
-    counts: dict[int, int] = {}
-    for day in iter_marked_dates(data.get(DATA_TRIPS, []), now):
-        if day.year == year:
-            counts[day.month] = counts.get(day.month, 0) + 1
-    return counts
+def trip_judged_day_count(trip: dict, now: datetime, judge_hour: int) -> int:
+    """Return the number of business days a segment claims."""
+    return len(_trip_judged_days(trip, now, judge_hour))
 
 
-def trip_count(data: dict) -> int:
-    """Return the total number of recorded trips."""
-    return len(data.get(DATA_TRIPS, []))
+def hours_by_day(data: dict, now: datetime) -> dict[date, float]:
+    """Return the away hours per calendar day over ALL segments.
+
+    Heatmap source: every segment contributes (groceries and business
+    trips alike), an open segment counts through ``now``. Day bounds
+    reuse the _day_bounds DST mechanism (the timezone of ``now``, never
+    the offsets stored inside segments), so a transition day legitimately
+    sums to 25/23 real hours. Values are rounded to 2 decimals.
+
+    shortcut: judge_hour=0 makes an all-day backfill segment
+    ([00:00, 23:59:59.999999]) claim no business day (its 00:00 point
+    equals the segment start); upgrade if a 0:00 judge point is ever
+    actually configured.
+    """
+    seconds: dict[date, float] = {}
+    for trip in data.get(DATA_TRIPS, []):
+        bounds = _segment_bounds(trip, now)
+        if bounds is None:
+            continue
+        start, end = bounds
+        day = start.date()
+        last = end.date()
+        while day <= last:
+            day_start, day_end = _day_bounds(day, now.tzinfo)
+            lo = max(start, day_start)
+            hi = min(end, day_end)
+            if hi > lo:
+                # Aware SUBTRACTION follows the WALL CLOCK when both sides
+                # share the zone object (py3.10 measured: a fall-back day
+                # comes out 24h, a fold pair subtracts to 0). .timestamp()
+                # is the POSIX epoch seconds — absolute time, immune to
+                # tzinfo identity — so away hours measure REAL elapsed
+                # time and DST days sum to the true 25/23 hours.
+                seconds[day] = seconds.get(day, 0.0) + hi.timestamp() - lo.timestamp()
+            day += timedelta(days=1)
+    return {day: round(total / 3600, 2) for day, total in seconds.items()}
 
 
-def trips_per_year(data: dict) -> dict[int, int]:
-    """Return the number of trips started in each year."""
+def days_by_year(data: dict, now: datetime, judge_hour: int) -> dict[int, int]:
+    """Return business days per year (decision-point days), read-time derived."""
     counts: dict[int, int] = {}
     for trip in data.get(DATA_TRIPS, []):
+        for day in _trip_judged_days(trip, now, judge_hour):
+            counts[day.year] = counts.get(day.year, 0) + 1
+    return counts
+
+
+def days_by_month(
+    data: dict, now: datetime, judge_hour: int, year: int
+) -> dict[int, int]:
+    """Return business days per month of the given year."""
+    counts: dict[int, int] = {}
+    for trip in data.get(DATA_TRIPS, []):
+        for day in _trip_judged_days(trip, now, judge_hour):
+            if day.year == year:
+                counts[day.month] = counts.get(day.month, 0) + 1
+    return counts
+
+
+def trip_count(data: dict, now: datetime, judge_hour: int) -> int:
+    """Return the number of BUSINESS trips: segments crossing a point.
+
+    Every segment is recorded (all away time), but only segments that
+    cross the decision point count as business trips — a same-day round
+    trip stays a plain outing.
+    """
+    return sum(
+        1
+        for trip in data.get(DATA_TRIPS, [])
+        if _trip_judged_days(trip, now, judge_hour)
+    )
+
+
+def trips_per_year(data: dict, now: datetime, judge_hour: int) -> dict[int, int]:
+    """Return business trips per year, attributed to the start year."""
+    counts: dict[int, int] = {}
+    for trip in data.get(DATA_TRIPS, []):
+        if not _trip_judged_days(trip, now, judge_hour):
+            continue
         start = _parse_datetime(trip.get(TRIP_START))
         if start is not None:
             counts[start.year] = counts.get(start.year, 0) + 1
@@ -301,12 +391,18 @@ def trip_day_count(trip: dict, now: datetime) -> int:
     return (bounds[1].date() - bounds[0].date()).days + 1
 
 
-def longest_trip(data: dict, now: datetime) -> dict | None:
-    """Return the segment covering the most days, or None."""
+def longest_trip(data: dict, now: datetime, judge_hour: int) -> dict | None:
+    """Return the business trip claiming the most business days, or None.
+
+    Only segments crossing a decision point qualify (plain outings are
+    invisible here); length is measured in business days via
+    trip_judged_day_count — the same measure the sensors and the payload
+    use for ``longest.days``.
+    """
     best: dict | None = None
     best_days = 0
     for trip in data.get(DATA_TRIPS, []):
-        days = trip_day_count(trip, now)
+        days = len(_trip_judged_days(trip, now, judge_hour))
         if days > best_days:
             best_days = days
             best = trip

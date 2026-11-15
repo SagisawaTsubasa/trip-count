@@ -1,7 +1,7 @@
 {
   "entity": {
     "binary_sensor": {
-      "trip_active": { "name": "On a business trip" }
+      "trip_active": { "name": "Away from home" }
     },
     "button": {
       "back": { "name": "Back" },
@@ -21,7 +21,7 @@
     "step": {
       "user": {
         "title": "出差天数统计",
-        "description": "通过两个按钮记录出差:出门时按下「出门」开段,回家时按下「回家」闭段。段内每天计为一个出差天,当天往返也计 1 天。"
+        "description": "通过两个按钮记录离家:出门时按下「出门」开段,回家时按下「回家」闭段。所有离家都会记录;段跨过判定点(默认凌晨 4 点,可在选项中调整)才计为出差,当天往返是普通出门不计出差。热力图按离家小时记录所有段。"
       }
     },
     "abort": {
@@ -44,7 +44,8 @@
       "init": {
         "title": "出差天数统计选项",
         "data": {
-          "cleanable_reset": "可清扫开关 48 小时自动重置"
+          "cleanable_reset": "可清扫开关 48 小时自动重置",
+          "trip_judge_hour": "出差判定点小时(0-23,默认凌晨 4 点):离家段跨过该点即计为出差,当天往返不计"
         }
       }
     }

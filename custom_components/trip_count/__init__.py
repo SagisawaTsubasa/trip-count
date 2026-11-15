@@ -20,9 +20,11 @@ from . import web as web_mod
 from .const import (
     CLEANABLE_RESET_HOURS,
     CONF_CLEANABLE_RESET,
+    CONF_TRIP_JUDGE_HOUR,
     DATA_CLEANABLE,
     DATA_CLEANABLE_UNTIL,
     DEFAULT_CLEANABLE_RESET,
+    DEFAULT_TRIP_JUDGE_HOUR,
     DOMAIN,
     PLATFORMS,
     SERVICE_ATTR_DATE,
@@ -94,6 +96,10 @@ class TripCountData:
             hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}"
         )
         self.cleanable_reset = DEFAULT_CLEANABLE_RESET
+        # Business-trip decision point hour. Initialized here, reassured
+        # from options in async_initialize, consumed by the derivation
+        # functions the sensors, the payload and the year-sensor adder call.
+        self.trip_judge_hour = DEFAULT_TRIP_JUDGE_HOUR
         self._dirty = False
         # Serializes _persist callers (services, periodic tick, shutdown).
         self._persist_lock = asyncio.Lock()
@@ -139,6 +145,30 @@ class TripCountData:
                 self.entry.data.get(CONF_CLEANABLE_RESET, DEFAULT_CLEANABLE_RESET),
             )
         )
+        # The decision point is options-configurable (plan decision #5).
+        # Hand-edited options are untrusted input: a non-int warns and
+        # falls back to the default, an out-of-range int clamps — both
+        # loudly, never silently.
+        raw_hour = self.entry.options.get(
+            CONF_TRIP_JUDGE_HOUR,
+            self.entry.data.get(CONF_TRIP_JUDGE_HOUR, DEFAULT_TRIP_JUDGE_HOUR),
+        )
+        try:
+            judge_hour = int(raw_hour)
+        except (TypeError, ValueError):
+            _LOGGER.warning(
+                "trip_count: invalid trip_judge_hour %r, using default %s",
+                raw_hour,
+                DEFAULT_TRIP_JUDGE_HOUR,
+            )
+            judge_hour = DEFAULT_TRIP_JUDGE_HOUR
+        if not 0 <= judge_hour <= 23:
+            _LOGGER.warning(
+                "trip_count: trip_judge_hour %s outside 0-23, clamping",
+                judge_hour,
+            )
+            judge_hour = min(max(judge_hour, 0), 23)
+        self.trip_judge_hour = judge_hour
         self._unsub_interval = async_track_time_interval(
             self.hass, self._periodic, timedelta(seconds=UPDATE_INTERVAL)
         )
@@ -341,7 +371,7 @@ class TripCountData:
         if self._sensor_add is None:
             return
         now = dt_util.now()
-        years = set(days_by_year(self.data, now))
+        years = set(days_by_year(self.data, now, self.trip_judge_hour))
         years.add(now.year)
         new_years = sorted(year for year in years if year not in self._sensor_years)
         if not new_years:

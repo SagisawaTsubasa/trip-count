@@ -6,9 +6,13 @@ ATTR_DAY_N = "day_n"
 ATTR_SINCE = "since"
 CLEANABLE_RESET_HOURS = 48
 CONF_CLEANABLE_RESET = "cleanable_reset"
+# Business-trip decision point (local wall-clock hour, 0-23): a segment
+# crossing it counts as a business trip. Configurable via options.
+CONF_TRIP_JUDGE_HOUR = "trip_judge_hour"
 DATA_CLEANABLE = "cleanable"
 DATA_CLEANABLE_UNTIL = "cleanable_until"
 DEFAULT_CLEANABLE_RESET = True
+DEFAULT_TRIP_JUDGE_HOUR = 4
 DOMAIN = "trip_count"
 PLATFORMS = ("binary_sensor", "button", "sensor", "switch")
 SERVICE_ATTR_DATE = "date"

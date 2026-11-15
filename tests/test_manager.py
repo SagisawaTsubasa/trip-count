@@ -24,8 +24,16 @@ from custom_components.trip_count import (  # noqa: E402
     async_setup_entry,
     async_unload_entry,
 )
-from custom_components.trip_count.const import CONF_CLEANABLE_RESET  # noqa: E402
+from custom_components.trip_count.config_flow import (  # noqa: E402
+    TripCountOptionsFlow,
+)
+from custom_components.trip_count.const import (  # noqa: E402
+    CONF_CLEANABLE_RESET,
+    CONF_TRIP_JUDGE_HOUR,
+    DEFAULT_TRIP_JUDGE_HOUR,
+)
 from homeassistant.core import HomeAssistant  # noqa: E402
+from homeassistant.data_entry_flow import FlowResultType  # noqa: E402
 from homeassistant.exceptions import ServiceValidationError  # noqa: E402
 from homeassistant.helpers.storage import STORAGE_DIR  # noqa: E402
 
@@ -744,5 +752,95 @@ def test_check_cleanable_bad_value_warns_once_per_value(tmp_path, caplog):
         manager.data["cleanable_until"] = "also-bad"
         assert manager._check_cleanable(dt_util.now()) is False
         assert caplog.text.count("unparseable cleanable_until") == 2
+
+    asyncio.run(scenario())
+
+
+def test_options_flow_mirror_judge_hour(tmp_path):
+    """Options GET defaults and POST write-back mirror BOTH fields (R3).
+
+    The decision point must survive a save: the schema default reads the
+    stored option first (GET mirror), and the POST result carries both
+    fields whole — saving once cannot silently drop the other option or
+    reset the judge hour to the default.
+    """
+
+    async def scenario():
+        hass = make_hass(tmp_path)
+        entry = StubEntry()
+        entry.options = {CONF_TRIP_JUDGE_HOUR: 9}
+
+        class FakeConfigEntries:
+            def async_get_known_entry(self, entry_id):
+                """Match ConfigEntries.async_get_known_entry(entry_id)."""
+                return entry
+
+        hass.config_entries = FakeConfigEntries()
+        flow = TripCountOptionsFlow()
+        flow.hass = hass
+        flow.handler = entry.entry_id
+
+        # GET mirror: the shown default is the stored option, not 4.
+        shown = await flow.async_step_init(None)
+        defaults = {key.schema: key.default for key in shown["data_schema"].schema}
+        assert defaults[CONF_TRIP_JUDGE_HOUR] == 9
+        assert defaults[CONF_CLEANABLE_RESET] is True
+
+        # POST write-back: both fields travel whole, nothing is popped.
+        result = await flow.async_step_init(
+            {CONF_CLEANABLE_RESET: False, CONF_TRIP_JUDGE_HOUR: 9}
+        )
+        assert result["type"] == FlowResultType.CREATE_ENTRY
+        assert result["data"] == {
+            CONF_CLEANABLE_RESET: False,
+            CONF_TRIP_JUDGE_HOUR: 9,
+        }
+
+    asyncio.run(scenario())
+
+
+def test_initialize_reads_judge_hour_options(tmp_path, caplog):
+    """The decision point loads options→data→default; bad values warn.
+
+    Hand-edited options are untrusted input: a non-int falls back to the
+    default and an out-of-range int clamps — both with a WARNING, never
+    a silent fallback (错误必须响).
+    """
+
+    async def scenario():
+        hass = make_hass(tmp_path)
+        entry = StubEntry()
+        entry.options = {CONF_TRIP_JUDGE_HOUR: 9}
+        manager = TripCountData(hass, entry)
+        await manager.async_initialize()
+        assert manager.trip_judge_hour == 9
+
+        entry2 = StubEntry(entry_id="stub2")
+        entry2.data = {CONF_TRIP_JUDGE_HOUR: 7}
+        manager2 = TripCountData(hass, entry2)
+        await manager2.async_initialize()
+        assert manager2.trip_judge_hour == 7
+
+        entry3 = StubEntry(entry_id="stub3")
+        manager3 = TripCountData(hass, entry3)
+        await manager3.async_initialize()
+        assert manager3.trip_judge_hour == DEFAULT_TRIP_JUDGE_HOUR
+
+        entry4 = StubEntry(entry_id="stub4")
+        entry4.options = {CONF_TRIP_JUDGE_HOUR: "noon"}
+        manager4 = TripCountData(hass, entry4)
+        with caplog.at_level(logging.WARNING):
+            await manager4.async_initialize()
+        assert manager4.trip_judge_hour == DEFAULT_TRIP_JUDGE_HOUR
+        assert "invalid trip_judge_hour" in caplog.text
+
+        caplog.clear()
+        entry5 = StubEntry(entry_id="stub5")
+        entry5.options = {CONF_TRIP_JUDGE_HOUR: 31}
+        manager5 = TripCountData(hass, entry5)
+        with caplog.at_level(logging.WARNING):
+            await manager5.async_initialize()
+        assert manager5.trip_judge_hour == 23
+        assert "outside 0-23" in caplog.text
 
     asyncio.run(scenario())

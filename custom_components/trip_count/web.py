@@ -50,7 +50,7 @@ from .logic import (
     longest_trip,
     open_trip,
     trip_count,
-    trip_day_count,
+    trip_judged_day_count,
     trips_per_year,
 )
 
@@ -77,8 +77,9 @@ def _data_payload(manager: Any) -> dict[str, Any]:
     """
     now = dt_util.now()
     data = manager.data
-    years = days_by_year(data, now)
-    longest = longest_trip(data, now)
+    judge_hour = manager.trip_judge_hour
+    years = days_by_year(data, now, judge_hour)
+    longest = longest_trip(data, now, judge_hour)
     open_segment = open_trip(data)
     return {
         "ok": True,
@@ -87,15 +88,17 @@ def _data_payload(manager: Any) -> dict[str, Any]:
         "cleanable": bool(data.get(DATA_CLEANABLE, False)),
         "cleanable_until": data.get(DATA_CLEANABLE_UNTIL),
         "years": years,
-        "months": {str(year): days_by_month(data, now, year) for year in years},
-        "trips_per_year": trips_per_year(data),
-        "trip_count": trip_count(data),
+        "months": {
+            str(year): days_by_month(data, now, judge_hour, year) for year in years
+        },
+        "trips_per_year": trips_per_year(data, now, judge_hour),
+        "trip_count": trip_count(data, now, judge_hour),
         "longest": None
         if longest is None
         else {
             "start": longest.get(TRIP_START),
             "end": longest.get(TRIP_END),
-            "days": trip_day_count(longest, now),
+            "days": trip_judged_day_count(longest, now, judge_hour),
         },
         "open_trip": open_segment,
         "day_n": current_trip_day_n(data, now),
