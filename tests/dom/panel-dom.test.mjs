@@ -85,19 +85,18 @@ function statNum(el, index) {
   const nums = stats.querySelectorAll(".stat .num");
   // Two-layer stats (fixture authority): [away hours, business days,
   // business trips, longest, selected-month business days].
-  assert.ok(nums[0].textContent.startsWith("283"), `year hours: ${nums[0].textContent}`);
-  assert.ok(nums[1].textContent.startsWith("11"), `year days: ${nums[1].textContent}`);
-  assert.ok(nums[2].textContent.startsWith("2"), `year trips: ${nums[2].textContent}`);
-  assert.ok(nums[3].textContent.startsWith("4"), `longest: ${nums[3].textContent}`);
+  assert.equal(nums[0].textContent, "283 h", "year hours");
+  assert.equal(nums[1].textContent, "11 天", "year days");
+  assert.equal(nums[2].textContent, "2 次", "year trips");
+  assert.equal(nums[3].textContent, "4 天", "longest");
   // The selected month follows the runner-local month of payload.now
   // (panel initializes _viewMonth from it), so derive the expectation
   // from the same source instead of hard-coding a zone (F-618).
   const localMonth = new Date(NOW).getMonth() + 1;
-  assert.ok(
-    nums[4].textContent.startsWith(
-      String(fixture.months["2026"][localMonth] ?? 0),
-    ),
-    `month days: ${nums[4].textContent}`,
+  assert.equal(
+    nums[4].textContent,
+    `${fixture.months["2026"][localMonth] ?? 0} 天`,
+    "month days",
   );
   const dayCell = (m, d) => el.shadowRoot.querySelectorAll(".monthcol")[m].children[d];
   assert.ok(dayCell(7, 20).classList.contains("on"), "8-20 marked");
@@ -121,13 +120,13 @@ function statNum(el, index) {
     const cell = dayCell();
     return cell && cell.classList.contains("on") ? cell : null;
   }, "day 25 marked");
-  assert.ok(statNum(el, 0).startsWith("307"), `after mark: ${statNum(el, 0)}`);
+  assert.equal(statNum(el, 0), "307 h", "after mark");
   dayCell().click();
   await until(() => {
     const cell = dayCell();
     return cell && !cell.classList.contains("on") ? cell : null;
   }, "day 25 unmarked again");
-  assert.ok(statNum(el, 0).startsWith("283"), `after undo: ${statNum(el, 0)}`);
+  assert.equal(statNum(el, 0), "283 h", "after undo");
   el.remove();
 }
 
@@ -185,12 +184,13 @@ function statNum(el, index) {
   // the mutation entry itself is what R1 #2 pins (click path above).
   el._mutate("/api/trip_count/mark_day", new Date(2026, 7, 25));
   await until(() => el.shadowRoot && el.shadowRoot.querySelector(".stats"), "seq stats");
-  assert.ok(statNum(el, 0).startsWith("307"), `mutation applied: ${statNum(el, 0)}`);
+  assert.equal(statNum(el, 0), "307 h", "mutation applied");
   releaseGet(); // the stale pre-mutation GET lands now
   await new Promise((resolve) => setTimeout(resolve, 50));
-  assert.ok(
-    statNum(el, 0).startsWith("307"),
-    `stale poll must not overwrite the mutation payload: ${statNum(el, 0)}`,
+  assert.equal(
+    statNum(el, 0),
+    "307 h",
+    "stale poll must not overwrite the mutation payload",
   );
   el.remove();
 }
@@ -243,11 +243,13 @@ function statNum(el, index) {
   );
   pending.get("2026-08-24")(jsonResponse(fresh)); // later click settles first
   await until(() => statNum(el, 1).startsWith("93"), "fresh payload renders");
+  assert.equal(statNum(el, 1), "93 天", "fresh payload renders exactly");
   pending.get("2026-08-25")(jsonResponse(stale)); // earlier click settles last
   await new Promise((resolve) => setTimeout(resolve, 50));
-  assert.ok(
-    statNum(el, 1).startsWith("93"),
-    `stale mutation response must be discarded: ${statNum(el, 1)}`,
+  assert.equal(
+    statNum(el, 1),
+    "93 天",
+    "stale mutation response must be discarded",
   );
   el.remove();
 }
@@ -295,10 +297,12 @@ function statNum(el, index) {
   await new Promise((resolve) => setTimeout(resolve, 50));
   releasePost();
   await until(() => statNum(el, 0).startsWith("307"), "mutation still lands");
+  assert.equal(statNum(el, 0), "307 h", "mutation still lands exactly");
   await new Promise((resolve) => setTimeout(resolve, 50));
-  assert.ok(
-    statNum(el, 0).startsWith("307"),
-    `late poll must not discard the settled mutation: ${statNum(el, 0)}`,
+  assert.equal(
+    statNum(el, 0),
+    "307 h",
+    "late poll must not discard the settled mutation",
   );
   el.remove();
 }
@@ -315,14 +319,8 @@ function statNum(el, index) {
   el._selectMonth(11); // December 2025 — 1 business day in the fixture.
   await tick();
   const nums = el.shadowRoot.querySelectorAll(".stat .num");
-  assert.ok(
-    nums[0].textContent.startsWith("39"),
-    `2025 away hours: ${nums[0].textContent}`,
-  );
-  assert.ok(
-    nums[4].textContent.startsWith("1"),
-    `selected-month business days: ${nums[4].textContent}`,
-  );
+  assert.equal(nums[0].textContent, "39 h", "2025 away hours");
+  assert.equal(nums[4].textContent, "1 天", "selected-month business days");
   el.remove();
 }
 
@@ -396,14 +394,8 @@ function statNum(el, index) {
   el._render();
   await tick();
   const nums = el.shadowRoot.querySelectorAll(".stat .num");
-  assert.ok(
-    nums[0].textContent.startsWith("8.33"),
-    `2024 away hours: ${nums[0].textContent}`,
-  );
-  assert.ok(
-    nums[1].textContent.startsWith("0"),
-    `2024 business days: ${nums[1].textContent}`,
-  );
+  assert.equal(nums[0].textContent, "8.33 h", "2024 away hours");
+  assert.equal(nums[1].textContent, "0 天", "2024 business days");
   const dayCell = (m, d) =>
     el.shadowRoot.querySelectorAll(".monthcol")[m].children[d];
   const mar5 = dayCell(2, 5); // 2024-03-05, 2h

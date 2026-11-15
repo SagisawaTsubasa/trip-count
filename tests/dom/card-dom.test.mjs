@@ -89,8 +89,9 @@ const head1 = await until(
 );
 assert.equal(head1.querySelector(".title").textContent, "出差天数统计");
 assert.equal(head1.querySelector(".badge").textContent, "第 5 天");
-assert.ok(
-  defaultCard.shadowRoot.querySelector(".big").textContent.startsWith("11"),
+assert.equal(
+  defaultCard.shadowRoot.querySelector(".big").textContent,
+  "11 天 / 2026",
   "big number is the business-day total (two-layer)",
 );
 assert.equal(
@@ -140,10 +141,9 @@ const head4 = await until(
   "2024 head",
 );
 assert.equal(head4.querySelector(".title").textContent, "2024 离家");
-assert.ok(
-  card2024.shadowRoot.querySelector(".big").textContent.includes(
-    "0 天 / 2024"
-  ),
+assert.equal(
+  card2024.shadowRoot.querySelector(".big").textContent,
+  "0 天 / 2024",
   "2024 big is 0 business days (hours-only year, F-584)",
 );
 assert.equal(
