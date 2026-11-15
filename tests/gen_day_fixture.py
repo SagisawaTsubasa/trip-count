@@ -1,13 +1,17 @@
-"""Generate tests/fixtures/marked-days.json from logic.iter_marked_dates.
+"""Generate tests/fixtures/marked-days.json from the logic.py derivation.
 
-The fixture pins the segment -> marked-day mapping that panel.js and
-www/trip-count-card.js must reproduce with their local _dayCovered
-implementations (trip-viz-124 R1 #6): three implementations of "which
-calendar days a segment covers" used to drift silently against
-iter_marked_dates, the single source the sensors are derived from. The
-node parity test (tests/dom/day-parity.test.mjs) asserts both JS sides
-against this file; CI regenerates it and fails on drift, so an
-iter_marked_dates change without a regenerated fixture turns red.
+The fixture pins EVERYTHING the node parity test
+(tests/dom/day-parity.test.mjs) asserts the dev mock against: the
+segment -> marked-day geometry (iter_marked_dates), the two-layer
+business stats (decision-point days, trip counts, longest), and the
+away-hours maps (hours/years_hours) that are the heatmap's only data
+source. CI regenerates it and fails on drift, so any logic.py
+derivation change without a regenerated fixture turns red — the mock
+(harness fidelity) can never silently drift from the authoritative
+server pipeline in web.py. The former three-way _dayCovered parity is
+gone with the two-layer model: the panel and the card render
+payload.hours directly (one derivation point on the server), and their
+correctness lives in the DOM regressions instead.
 
 shortcut: all timestamps are fixed mid-day values in a fixed +08:00
 offset chosen so UTC and +08:00 runners derive the same local dates; a
@@ -28,7 +32,22 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "custom_components" / "trip_count"))
 
-from logic import iter_marked_dates  # noqa: E402
+from logic import (  # noqa: E402
+    DATA_TRIPS,
+    TRIP_END,
+    TRIP_START,
+    current_trip_day_n,
+    days_by_month,
+    days_by_year,
+    hours_by_day,
+    hours_by_year,
+    iter_marked_dates,
+    longest_trip,
+    open_trip,
+    trip_count,
+    trip_judged_day_count,
+    trips_per_year,
+)
 
 TZ = timezone(timedelta(hours=8))
 NOW = datetime(2026, 9, 1, 10, 0, tzinfo=TZ)
@@ -44,9 +63,46 @@ TRIPS = [
 ]
 
 
+JUDGE_HOUR = 4  # the web.py default decision point
+
+
 def main() -> int:
+    # The derivation functions read data.get(DATA_TRIPS); iter_marked_dates
+    # alone takes the bare segment list.
+    data = {DATA_TRIPS: TRIPS}
     marked = sorted(day.isoformat() for day in iter_marked_dates(TRIPS, NOW))
-    fixture = {"marked_days": marked, "now": NOW.isoformat(), "trips": TRIPS}
+    hours = hours_by_day(data, NOW)
+    years = days_by_year(data, NOW, JUDGE_HOUR)
+    per_year = trips_per_year(data, NOW, JUDGE_HOUR)
+    longest = longest_trip(data, NOW, JUDGE_HOUR)
+    year_hours = hours_by_year(data, NOW)
+    fixture = {
+        "marked_days": marked,
+        "now": NOW.isoformat(),
+        "trips": TRIPS,
+        "judge_hour": JUDGE_HOUR,
+        "hours": {day.isoformat(): hours[day] for day in sorted(hours)},
+        "years": {str(year): years[year] for year in sorted(years)},
+        "months": {
+            str(year): {
+                str(month): days_by_month(data, NOW, JUDGE_HOUR, year)[month]
+                for month in sorted(days_by_month(data, NOW, JUDGE_HOUR, year))
+            }
+            for year in sorted(years)
+        },
+        "trips_per_year": {str(year): per_year[year] for year in sorted(per_year)},
+        "trip_count": trip_count(data, NOW, JUDGE_HOUR),
+        "longest": None
+        if longest is None
+        else {
+            "start": longest[TRIP_START],
+            "end": longest[TRIP_END],
+            "days": trip_judged_day_count(longest, NOW, JUDGE_HOUR),
+        },
+        "open_trip": open_trip(data),
+        "day_n": current_trip_day_n(data, NOW),
+        "years_hours": {str(year): year_hours[year] for year in sorted(year_hours)},
+    }
     out = REPO_ROOT / "tests" / "fixtures" / "marked-days.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(
@@ -54,7 +110,10 @@ def main() -> int:
         encoding="utf-8",
         newline="\n",
     )
-    print(f"wrote {out} ({len(marked)} marked days)")
+    print(
+        f"wrote {out} ({len(marked)} marked days, "
+        f"{len(hours)} hour days, {fixture['trip_count']} business trips)"
+    )
     return 0
 
 

@@ -66,8 +66,8 @@ function mountPanel(mockHass) {
   return el;
 }
 
-function firstStatNum(el) {
-  return el.shadowRoot.querySelectorAll(".stat .num")[0].textContent;
+function statNum(el, index) {
+  return el.shadowRoot.querySelectorAll(".stat .num")[index].textContent;
 }
 
 // -- initial load -------------------------------------------------------
@@ -81,12 +81,15 @@ function firstStatNum(el) {
     () => el.shadowRoot.querySelector(".head .badge"),
     "open badge",
   );
-  assert.equal(badge.textContent, "出差中 · 第 5 天");
+  assert.equal(badge.textContent, "离家 · 第 5 天");
   const nums = stats.querySelectorAll(".stat .num");
-  assert.ok(nums[0].textContent.startsWith("14"), `year days: ${nums[0].textContent}`);
-  assert.ok(nums[1].textContent.startsWith("3"), `year trips: ${nums[1].textContent}`);
-  assert.ok(nums[2].textContent.startsWith("5"), `longest: ${nums[2].textContent}`);
-  assert.ok(nums[3].textContent.startsWith("1"), `month: ${nums[3].textContent}`);
+  // Two-layer stats (fixture authority): [away hours, business days,
+  // business trips, longest, selected-month business days].
+  assert.ok(nums[0].textContent.startsWith("283"), `year hours: ${nums[0].textContent}`);
+  assert.ok(nums[1].textContent.startsWith("11"), `year days: ${nums[1].textContent}`);
+  assert.ok(nums[2].textContent.startsWith("2"), `year trips: ${nums[2].textContent}`);
+  assert.ok(nums[3].textContent.startsWith("4"), `longest: ${nums[3].textContent}`);
+  assert.ok(nums[4].textContent.startsWith("1"), `month days: ${nums[4].textContent}`);
   const dayCell = (m, d) => el.shadowRoot.querySelectorAll(".monthcol")[m].children[d];
   assert.ok(dayCell(7, 20).classList.contains("on"), "8-20 marked");
   assert.ok(!dayCell(7, 25).classList.contains("on"), "8-25 unmarked");
@@ -109,13 +112,13 @@ function firstStatNum(el) {
     const cell = dayCell();
     return cell && cell.classList.contains("on") ? cell : null;
   }, "day 25 marked");
-  assert.ok(firstStatNum(el).startsWith("15"), `after mark: ${firstStatNum(el)}`);
+  assert.ok(statNum(el, 0).startsWith("307"), `after mark: ${statNum(el, 0)}`);
   dayCell().click();
   await until(() => {
     const cell = dayCell();
     return cell && !cell.classList.contains("on") ? cell : null;
   }, "day 25 unmarked again");
-  assert.ok(firstStatNum(el).startsWith("14"), `after undo: ${firstStatNum(el)}`);
+  assert.ok(statNum(el, 0).startsWith("283"), `after undo: ${statNum(el, 0)}`);
   el.remove();
 }
 
@@ -173,12 +176,12 @@ function firstStatNum(el) {
   // the mutation entry itself is what R1 #2 pins (click path above).
   el._mutate("/api/trip_count/mark_day", new Date(2026, 7, 25));
   await until(() => el.shadowRoot && el.shadowRoot.querySelector(".stats"), "seq stats");
-  assert.ok(firstStatNum(el).startsWith("15"), `mutation applied: ${firstStatNum(el)}`);
+  assert.ok(statNum(el, 0).startsWith("307"), `mutation applied: ${statNum(el, 0)}`);
   releaseGet(); // the stale pre-mutation GET lands now
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.ok(
-    firstStatNum(el).startsWith("15"),
-    `stale poll must not overwrite the mutation payload: ${firstStatNum(el)}`,
+    statNum(el, 0).startsWith("307"),
+    `stale poll must not overwrite the mutation payload: ${statNum(el, 0)}`,
   );
   el.remove();
 }
@@ -230,12 +233,12 @@ function firstStatNum(el) {
     "both POSTs parked",
   );
   pending.get("2026-08-24")(jsonResponse(fresh)); // later click settles first
-  await until(() => firstStatNum(el).startsWith("93"), "fresh payload renders");
+  await until(() => statNum(el, 1).startsWith("93"), "fresh payload renders");
   pending.get("2026-08-25")(jsonResponse(stale)); // earlier click settles last
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.ok(
-    firstStatNum(el).startsWith("93"),
-    `stale mutation response must be discarded: ${firstStatNum(el)}`,
+    statNum(el, 1).startsWith("93"),
+    `stale mutation response must be discarded: ${statNum(el, 1)}`,
   );
   el.remove();
 }
@@ -282,11 +285,75 @@ function firstStatNum(el) {
   releaseGet();
   await new Promise((resolve) => setTimeout(resolve, 50));
   releasePost();
-  await until(() => firstStatNum(el).startsWith("15"), "mutation still lands");
+  await until(() => statNum(el, 0).startsWith("307"), "mutation still lands");
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.ok(
-    firstStatNum(el).startsWith("15"),
-    `late poll must not discard the settled mutation: ${firstStatNum(el)}`,
+    statNum(el, 0).startsWith("307"),
+    `late poll must not discard the settled mutation: ${statNum(el, 0)}`,
+  );
+  el.remove();
+}
+
+// -- F-569: the month stat follows the SELECTED month of any year --------
+{
+  const mock = createMockHass({ trips: fixtureTrips(), now: NOW });
+  const el = mountPanel(mock);
+  await until(
+    () => el.shadowRoot && el.shadowRoot.querySelector(".stats"),
+    "f569 stats",
+  );
+  el._shiftYear(-1); // 2025: the old current-year gate rendered 0 here.
+  el._selectMonth(11); // December 2025 — 1 business day in the fixture.
+  await tick();
+  const nums = el.shadowRoot.querySelectorAll(".stat .num");
+  assert.ok(
+    nums[0].textContent.startsWith("39"),
+    `2025 away hours: ${nums[0].textContent}`,
+  );
+  assert.ok(
+    nums[4].textContent.startsWith("1"),
+    `selected-month business days: ${nums[4].textContent}`,
+  );
+  el.remove();
+}
+
+// -- F-570: a failed mutation's toast survives stale in-flight polls -----
+{
+  let releaseGet;
+  const parkedGet = new Promise((resolve) => {
+    releaseGet = resolve;
+  });
+  const mock = createMockHass({ trips: fixtureTrips(), now: NOW });
+  const el = mountPanel(mock);
+  await until(
+    () => el.shadowRoot && el.shadowRoot.querySelector(".stats"),
+    "f570 stats",
+  );
+  const frozen = mock.payload(); // the parked GET answers pre-mutation
+  el.hass = {
+    language: "zh-Hans",
+    fetchWithAuth(url, opts = {}) {
+      if (!opts.method) return parkedGet.then(() => jsonResponse(frozen));
+      return new Response(
+        JSON.stringify({ ok: false, error_key: "undo_day_in_open_trip" }),
+        { status: 400, headers: { "Content-Type": "application/json" } },
+      );
+    },
+  };
+  const dayCell = () =>
+    el.shadowRoot.querySelectorAll(".monthcol")[7].children[21];
+  (
+    await until(() => {
+      const cell = dayCell();
+      return cell && cell.classList.contains("on") ? cell : null;
+    }, "f570 covered cell")
+  ).click();
+  await until(() => el.shadowRoot.querySelector(".toast"), "f570 error toast");
+  releaseGet(); // stale pre-mutation poll lands AFTER the failure
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.ok(
+    el.shadowRoot.querySelector(".toast"),
+    "error toast must survive a stale poll (F-570)",
   );
   el.remove();
 }

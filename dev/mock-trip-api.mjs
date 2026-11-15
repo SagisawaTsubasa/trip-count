@@ -15,67 +15,151 @@ export function jsonResponse(data, status = 200) {
   });
 }
 
-const DAY = 24 * 3600 * 1000;
+const DAY_MS = 24 * 3600 * 1000;
+const TZ_MS = 8 * 3600 * 1000; // fixture zone +08:00 (fixed offset, no DST)
+const JUDGE_HOUR = 4; // business-trip decision point (web.py default)
 
-const dayOf = (iso) => {
-  const d = new Date(iso);
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate());
-};
+const pad = (n) => String(n).padStart(2, "0");
+
+// Parse an ISO timestamp into epoch ms. A MISSING timezone suffix is
+// interpreted in the fixture zone (+08:00), never the runner's — the
+// 04:00 decision point crosses days in UTC, so local getters would make
+// the derivation runner-dependent.
+function parseInstant(s) {
+  const m = s.match(
+    /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?(\.\d+)?(Z|[+-]\d{2}:\d{2})?$/,
+  );
+  if (!m) return NaN;
+  const [, y, mo, d, h, mi, sec, , tz] = m;
+  let ms = Date.UTC(+y, +mo - 1, +d, +h, +mi, +(sec || 0));
+  if (tz && tz !== "Z") {
+    const sign = tz[0] === "-" ? -1 : 1;
+    ms -= sign * (+tz.slice(1, 3) * 3600 + +tz.slice(-2) * 60) * 1000;
+  } else if (!tz) {
+    ms -= TZ_MS;
+  }
+  return ms;
+}
+
+// Epoch ms of the fixture-zone midnight of the wall day of an instant.
+function wallMidnight(ms) {
+  const wall = new Date(ms + TZ_MS);
+  return (
+    Date.UTC(wall.getUTCFullYear(), wall.getUTCMonth(), wall.getUTCDate()) -
+    TZ_MS
+  );
+}
+
+function isoOfDay(ms) {
+  const wall = new Date(ms + TZ_MS);
+  return `${wall.getUTCFullYear()}-${pad(wall.getUTCMonth() + 1)}-${pad(
+    wall.getUTCDate(),
+  )}`;
+}
+
+// Decision points strictly inside [startMs, endMs) as wall midnights.
+function judgedDays(startMs, endMs) {
+  const days = [];
+  for (let day = wallMidnight(startMs); day <= wallMidnight(endMs); day += DAY_MS) {
+    const cp = day + JUDGE_HOUR * 3600000;
+    if (cp > startMs && cp < endMs) days.push(day);
+  }
+  return days;
+}
 
 export function createMockHass({ trips, now, base } = {}) {
   const state = (trips || []).map((t) => ({ ...t }));
-  const nowDate = now ? new Date(now) : new Date();
+  // Verbatim pass-through (fixture format included) so the DOM tests can
+  // diff payload.now against the fixture byte for byte.
+  const nowISO = now ?? new Date().toISOString();
   const origin =
     base ?? (typeof location === "undefined" ? "http://ha.local/" : location.href);
 
   function payload() {
+    const nowMs = parseInstant(nowISO);
     const years = {};
     const months = {};
     const perYear = {};
+    const dayHours = {};
     for (const t of state) {
-      const y = new Date(t.start).getFullYear();
-      perYear[y] = (perYear[y] || 0) + 1;
-      const end = t.end ? new Date(t.end) : nowDate;
+      const startMs = parseInstant(t.start);
+      const endMs = t.end ? parseInstant(t.end) : nowMs;
+      if (Number.isNaN(startMs) || Number.isNaN(endMs)) continue;
+      // Away hours per wall day over ALL segments: overlap of the
+      // segment with each fixture-zone day [00:00, 24:00).
       for (
-        let d = dayOf(t.start);
-        d <= dayOf(end.toISOString());
-        d.setDate(d.getDate() + 1)
+        let day = wallMidnight(startMs);
+        day <= wallMidnight(endMs);
+        day += DAY_MS
       ) {
-        const yy = d.getFullYear();
-        years[yy] = (years[yy] || 0) + 1;
-        months[yy] = months[yy] || {};
-        months[yy][d.getMonth() + 1] = (months[yy][d.getMonth() + 1] || 0) + 1;
+        const lo = Math.max(startMs, day);
+        const hi = Math.min(endMs, day + DAY_MS);
+        if (hi > lo) {
+          const iso = isoOfDay(day);
+          dayHours[iso] = (dayHours[iso] || 0) + (hi - lo) / 3600000;
+        }
+      }
+      // Business layer: only segments crossing a decision point count,
+      // attributed to the start year (logic.trips_per_year).
+      const judged = judgedDays(startMs, endMs);
+      if (judged.length > 0) {
+        const startY = new Date(startMs + TZ_MS).getUTCFullYear();
+        perYear[startY] = (perYear[startY] || 0) + 1;
+        for (const day of judged) {
+          const wall = new Date(day + TZ_MS);
+          const yy = wall.getUTCFullYear();
+          const mm = wall.getUTCMonth() + 1;
+          years[yy] = (years[yy] || 0) + 1;
+          months[yy] = months[yy] || {};
+          months[yy][mm] = (months[yy][mm] || 0) + 1;
+        }
       }
     }
+    // Longest = most business days, ties keep the first (strict >,
+    // matching logic.longest_trip); start/end pass through verbatim.
     let longest = null;
     for (const t of state) {
-      const end = t.end ? new Date(t.end) : nowDate;
-      const days = Math.round((dayOf(end.toISOString()) - dayOf(t.start)) / DAY) + 1;
-      if (!longest || days > longest.days) {
-        longest = {
-          start: new Date(t.start).toISOString(),
-          end: t.end ? new Date(t.end).toISOString() : null,
-          days,
-        };
+      const startMs = parseInstant(t.start);
+      const endMs = t.end ? parseInstant(t.end) : nowMs;
+      if (Number.isNaN(startMs) || Number.isNaN(endMs)) continue;
+      const days = judgedDays(startMs, endMs).length;
+      if (days > 0 && (!longest || days > longest.days)) {
+        longest = { start: t.start, end: t.end ?? null, days };
       }
     }
     const open = state.find((t) => t.end === null) || null;
     const dayN = open
-      ? Math.round((dayOf(nowDate.toISOString()) - dayOf(open.start)) / DAY) + 1
+      ?
+        Math.round(
+          (wallMidnight(nowMs) - wallMidnight(parseInstant(open.start))) /
+            DAY_MS,
+        ) + 1
       : null;
+    const round2 = (h) => Math.round(h * 100) / 100;
+    const yearHours = {};
+    for (const [iso, h] of Object.entries(dayHours)) {
+      const yy = +iso.slice(0, 4);
+      yearHours[yy] = (yearHours[yy] || 0) + h;
+    }
     return {
       ok: true,
-      now: nowDate.toISOString(),
+      now: nowISO,
       trips: state.map((t) => ({ ...t })),
       cleanable: false,
       cleanable_until: null,
       years,
       months,
       trips_per_year: perYear,
-      trip_count: state.length,
+      trip_count: Object.values(perYear).reduce((a, b) => a + b, 0),
       longest,
       open_trip: open,
       day_n: dayN,
+      hours: Object.fromEntries(
+        Object.entries(dayHours).map(([iso, h]) => [iso, round2(h)]),
+      ),
+      years_hours: Object.fromEntries(
+        Object.entries(yearHours).map(([yy, h]) => [yy, round2(h)]),
+      ),
     };
   }
 
@@ -90,10 +174,12 @@ export function createMockHass({ trips, now, base } = {}) {
     }
     if (path === "/api/trip_count/undo_day" && opts.method === "POST") {
       const body = JSON.parse(opts.body);
-      const target = dayOf(`${body.date}T00:00:00`);
+      const target = wallMidnight(parseInstant(`${body.date}T00:00:00`));
       const hit = state.find((t) => {
-        const s = dayOf(t.start);
-        const e = dayOf(t.end || nowDate.toISOString());
+        const s = wallMidnight(parseInstant(t.start));
+        const e = wallMidnight(
+          t.end ? parseInstant(t.end) : parseInstant(nowISO),
+        );
         return target >= s && target <= e;
       });
       if (hit && hit.end === null) {

@@ -47,6 +47,8 @@ from .logic import (
     current_trip_day_n,
     days_by_month,
     days_by_year,
+    hours_by_day,
+    hours_by_year,
     longest_trip,
     open_trip,
     trip_count,
@@ -102,6 +104,13 @@ def _data_payload(manager: Any) -> dict[str, Any]:
         },
         "open_trip": open_segment,
         "day_n": current_trip_day_n(data, now),
+        # Heatmap source: away hours per ISO day over ALL segments.
+        "hours": {
+            day.isoformat(): val for day, val in sorted(hours_by_day(data, now).items())
+        },
+        "years_hours": {
+            str(year): val for year, val in sorted(hours_by_year(data, now).items())
+        },
     }
 
 
