@@ -41,6 +41,10 @@ jobs:
           python tests/gen_day_fixture.py
           git diff --exit-code -- tests/fixtures/
       - name: DOM regressions
+        # The month-view stripe nail asserts zone-sensitive hour cells;
+        # pin the runner zone so the expectations are stable (F-618).
+        env:
+          TZ: Asia/Shanghai
         run: |
           node tests/dom/day-parity.test.mjs
           node tests/dom/panel-dom.test.mjs

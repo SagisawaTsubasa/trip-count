@@ -14,10 +14,10 @@ payload.hours directly (one derivation point on the server), and their
 correctness lives in the DOM regressions instead.
 
 shortcut: all timestamps are fixed mid-day values in a fixed +08:00
-offset chosen so UTC and +08:00 runners derive the same local dates; a
-runner further west (e.g. UTC-6) sees the open segment end one day
-earlier. Upgrade to explicit per-runner expectations if a non-UTC/+08:00
-CI leg ever exists.
+offset. Since F-583 every day attribution consumes now's zone (not the
+stored offsets) and the mock pins +08:00 by construction, so the output
+is runner-timezone independent — CI additionally sets TZ=Asia/Shanghai
+for the zone-sensitive DOM stripe nail (F-618/F-620).
 
 Regenerate: python tests/gen_day_fixture.py
 """

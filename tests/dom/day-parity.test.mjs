@@ -48,6 +48,20 @@ assert.deepEqual(payload.years_hours, fixture.years_hours, "years_hours");
 assert.deepEqual(payload.open_trip, fixture.open_trip, "open_trip");
 assert.equal(payload.day_n, fixture.day_n, "day_n");
 assert.equal(payload.now, fixture.now, "now");
+assert.deepEqual(payload.trips, fixture.trips, "trips");
+
+// F-592 discrimination: three 20-minute days must sum to 0.99 under
+// the round-per-day-then-add order — the raw-sum order gives 1.0.
+const synthTrips = [1, 2, 3].map((d) => ({
+  start: `2024-05-0${d}T10:00:00+08:00`,
+  end: `2024-05-0${d}T10:20:00+08:00`,
+}));
+const synth = createMockHass({ now: fixture.now, trips: synthTrips });
+assert.deepEqual(
+  synth.payload().years_hours,
+  { 2024: 0.99 },
+  "years_hours must round per day before summing (F-592)",
+);
 
 assert.ok(fixture.trip_count > 0, "fixture must have business trips");
 assert.ok(
