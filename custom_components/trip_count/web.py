@@ -297,11 +297,30 @@ async def async_setup_web(hass: HomeAssistant) -> None:
         # asset under /trip_count/www), as the HA API allows — the previous
         # two awaits left a half-registered window (first path live, flag
         # unset) if the second call failed (trip-viz-124 R1 #10).
+        # trip-viz-124 R2 #1, VM-verified: nested prefixes need NO specific
+        # order — aiohttp 3.13.3 (the version HA 2026.1.3 pins) resolves
+        # /trip_count/www/* to the /trip_count/www resource regardless of
+        # registration order (UrlDispatcher.resolve walks the URL parts
+        # backwards through its resource index, most explicit match first),
+        # so the reported 404 shadowing cannot happen and the order stays.
+        # The only real defect left in this block is that half-registered
+        # window: a mid-list failure keeps the earlier prefix live with the
+        # flag unset, and a retry would re-register it — aiohttp 3.13.3
+        # accepts duplicate prefixes silently and then shadows the
+        # duplicate behind the first one (dead resource). Skip prefixes the
+        # router already has: aiohttp exposes no public removal API, so
+        # filtering the request list via the public canonical property
+        # upholds the same at-most-one-per-prefix invariant with the
+        # smallest possible change.
+        registered = {
+            resource.canonical for resource in hass.http.app.router.resources()
+        }
+        wanted = [
+            StaticPathConfig(URL_BASE, str(static_dir), cache_headers=False),
+            StaticPathConfig(f"{URL_BASE}/www", str(www_dir), cache_headers=False),
+        ]
         await hass.http.async_register_static_paths(
-            [
-                StaticPathConfig(URL_BASE, str(static_dir), cache_headers=False),
-                StaticPathConfig(f"{URL_BASE}/www", str(www_dir), cache_headers=False),
-            ]
+            [config for config in wanted if config.url_path not in registered]
         )
         flags["static"] = True
 

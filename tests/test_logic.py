@@ -510,3 +510,36 @@ def test_undo_day_dst_start_edge_uses_configured_zone():
         seg_start = datetime.fromisoformat(trip[TRIP_START])
         seg_end = datetime.fromisoformat(trip[TRIP_END])
         assert seg_start >= day_end or seg_end <= day_start, trip
+
+
+def test_normalize_collapses_clamped_duplicates(caplog):
+    """Two tolerance-clamped starts collapse to ONE trip, not two.
+
+    Nail for trip-viz-124 R2 #5: both starts inside the 24h tolerance are
+    clamped to now, producing identical zero-length [now, now] segments;
+    without the collapse merge the trip count silently grew by one per
+    clamped duplicate (days stayed correct via date dedup,
+    trips_per_year did not) and nothing logged the inflation. Real
+    back-to-back segments are never clamped and stay two trips
+    (test_normalize_keeps_adjacent_segments_separate must stay green).
+    """
+    now = dt(2026, 8, 31, 10)
+    data = {
+        DATA_TRIPS: [
+            seg(dt(2026, 8, 31, 23), dt(2026, 9, 1, 18)),
+            seg(dt(2026, 8, 31, 23, 30), dt(2026, 9, 1, 12)),
+        ]
+    }
+    with caplog.at_level(logging.WARNING):
+        assert normalize_trips(data, now) is True
+    trips = data[DATA_TRIPS]
+    assert len(trips) == 1
+    assert trips[0][TRIP_START] == now.isoformat()
+    assert trips[0][TRIP_END] == now.isoformat()
+    assert trip_count(data) == 1
+    assert trips_per_year(data) == {2026: 1}
+    assert days_by_year(data, now) == {2026: 1}
+    assert any(
+        rec.levelno == logging.WARNING and "collapsing duplicate" in rec.message
+        for rec in caplog.records
+    )

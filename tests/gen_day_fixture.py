@@ -50,7 +50,9 @@ def main() -> int:
     out = REPO_ROOT / "tests" / "fixtures" / "marked-days.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(
-        json.dumps(fixture, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        json.dumps(fixture, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+        newline="\n",
     )
     print(f"wrote {out} ({len(marked)} marked days)")
     return 0

@@ -97,6 +97,12 @@ class TripCountData:
         self._dirty = False
         # Serializes _persist callers (services, periodic tick, shutdown).
         self._persist_lock = asyncio.Lock()
+        # Last cleanable_until value already warned about (sentinel object:
+        # nothing warned yet, so even a missing value warns once). Used by
+        # _check_cleanable to keep bad values at one warning per value
+        # instead of repeating every UPDATE_INTERVAL tick (trip-viz-124
+        # R2 #6).
+        self._cleanable_warned: object = object()
         self._entities: set[Any] = set()
         self._sensor_add: Callable[[list[int]], None] | None = None
         self._sensor_years: set[int] = set()
@@ -159,21 +165,41 @@ class TripCountData:
             return False
         until = self.data.get(DATA_CLEANABLE_UNTIL)
         if not until:
+            # R2 #6: a missing until is the same kind of bad value as an
+            # unparseable one — the auto reset is disabled either way, so
+            # warn (once per value) instead of silently stranding the
+            # switch ON forever.
+            if self._cleanable_warned != until:
+                self._cleanable_warned = until
+                _LOGGER.warning(
+                    "trip_count: cleanable_until missing while cleanable is "
+                    "on, auto reset disabled"
+                )
             return False
         parsed = dt_util.parse_datetime(until)
         if parsed is None:
-            _LOGGER.warning(
-                "trip_count: unparseable cleanable_until %r, auto reset disabled",
-                until,
-            )
+            if self._cleanable_warned != until:
+                self._cleanable_warned = until
+                _LOGGER.warning(
+                    "trip_count: unparseable cleanable_until %r, auto reset disabled",
+                    until,
+                )
             return False
         if parsed.tzinfo is None:
             # parse_datetime keeps naive input naive; attach the configured
             # timezone so the comparison below cannot raise TypeError.
-            _LOGGER.warning(
-                "trip_count: naive cleanable_until %r, assuming local timezone",
-                until,
-            )
+            # VM-verified (trip-viz-124 R2 #6): dt_util.as_local attaches
+            # DEFAULT_TIME_ZONE to naive values BEFORE any astimezone
+            # conversion (dt.py as_local branches on tzinfo is None), so
+            # the wall time is kept and the SYSTEM timezone never leaks
+            # into the comparison — the R2 report's system-zone premise
+            # does not hold on HA 2026.1.3, and as_local stays.
+            if self._cleanable_warned != until:
+                self._cleanable_warned = until
+                _LOGGER.warning(
+                    "trip_count: naive cleanable_until %r, assuming local timezone",
+                    until,
+                )
             parsed = dt_util.as_local(parsed)
         if now >= parsed:
             self._set_cleanable_value(False)

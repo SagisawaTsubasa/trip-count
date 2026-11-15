@@ -141,6 +141,7 @@ def normalize_trips(data: dict, now: datetime) -> bool:
         start = _parse_datetime(trip[TRIP_START])
         raw_end = trip[TRIP_END]
         end = _parse_datetime(raw_end) if raw_end is not None else None
+        clamped_to_now = False
         if start > now + FUTURE_START_TOLERANCE:
             # Irreversible, so it logs at ERROR: beyond the tolerance the
             # start cannot be clock skew (a manual edit or corrupt write).
@@ -165,10 +166,12 @@ def normalize_trips(data: dict, now: datetime) -> bool:
             )
             trip[TRIP_START] = now.isoformat()
             start = now
+            clamped_to_now = True
         if end is not None and end > now:
             _LOGGER.warning("trip_count: clamping trip end %s to now", trip[TRIP_END])
             trip[TRIP_END] = now.isoformat()
             end = now
+            clamped_to_now = True
         if not merged:
             merged.append(trip)
             continue
@@ -176,8 +179,9 @@ def normalize_trips(data: dict, now: datetime) -> bool:
         last_end = _parse_datetime(last[TRIP_END])
         if last_end is None:
             # The open trip extends through now and every remaining segment
-            # is past-dated (future-dated ones were dropped above), so each
-            # of them is contained in the open trip.
+            # is contained in it: past-dated ones by definition, and the
+            # tolerance-clamped ones too (their start became now and their
+            # end is pinned to now — clamped, not dropped, per R1 #3).
             _LOGGER.warning(
                 "trip_count: dropping segment after open trip: %s",
                 trip[TRIP_START],
@@ -195,6 +199,19 @@ def normalize_trips(data: dict, now: datetime) -> bool:
             # covering it; only a later end (or an open segment) extends it.
             if end is None or end > last_end:
                 last[TRIP_END] = trip[TRIP_END]
+            continue
+        if clamped_to_now and start == last_end == now:
+            # R2 #5 collapse: two starts inside the tolerance are both
+            # clamped to now, so their segments become identical zero-length
+            # [now, now] entries; without this merge the trip count silently
+            # grew by one per clamped duplicate (days stayed correct via
+            # date dedup, trips_per_year did not). Real back-to-back
+            # segments (back home and out again) are never clamped and
+            # keep counting as two trips — the pre-existing contract.
+            _LOGGER.warning(
+                "trip_count: collapsing duplicate clamped-to-now segment at %s",
+                trip[TRIP_START],
+            )
             continue
         merged.append(trip)
     changed = merged != trips

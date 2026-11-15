@@ -8,6 +8,7 @@ import asyncio
 import json
 import logging
 from datetime import date, timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -60,9 +61,26 @@ def make_hass(tmp_path):
     # A bare HomeAssistant has no http component (hass.http is None);
     # async_setup_entry registers the web layer, so record what it asks
     # the (absent) http app to do instead of letting it crash on None.
+    # Recorded static configs are mirrored into a stub router whose
+    # resources() reports each url_path as canonical: web.py consults
+    # router.resources() to skip already-registered prefixes (trip-viz-124
+    # R2 #1 half-registration guard), mirroring aiohttp 3.13's
+    # StaticResource.canonical == the registered prefix.
+    class _StubRouter:
+        """Match aiohttp UrlDispatcher.resources() on the stub app."""
+
+        def __init__(self) -> None:
+            self.registered = []
+
+        def resources(self):
+            return [SimpleNamespace(canonical=url_path) for url_path in self.registered]
+
     class _StubHttp:
         def __init__(self) -> None:
             self.views = []
+            self.static_configs = []
+            self._router = _StubRouter()
+            self.app = SimpleNamespace(router=self._router)
 
         def register_view(self, view) -> None:
             """Match http.register_view(view)."""
@@ -70,7 +88,8 @@ def make_hass(tmp_path):
 
         async def async_register_static_paths(self, configs) -> None:
             """Match http.async_register_static_paths(configs)."""
-            return None
+            self.static_configs.extend(configs)
+            self._router.registered.extend(config.url_path for config in configs)
 
     hass.http = _StubHttp()
     return hass
@@ -648,5 +667,93 @@ def test_remove_entry_deletes_store_file(tmp_path):
         assert store_path.exists()
         await async_remove_entry(hass, entry)
         assert not store_path.exists()
+
+    asyncio.run(scenario())
+
+
+def test_static_registration_skips_already_registered_prefixes(tmp_path):
+    """web.py never registers a static prefix the router already has.
+
+    Nail for trip-viz-124 R2 #1 (half-registration window): a failed
+    registration call leaves the earlier prefix live with flags["static"]
+    unset, and aiohttp 3.13 accepts duplicate prefixes silently while
+    shadowing the duplicate behind the first resource (VM-verified). The
+    retry must skip what is already registered instead of stacking
+    duplicates.
+    """
+
+    async def scenario():
+        from custom_components.trip_count import web as web_mod
+
+        hass = make_hass(tmp_path)
+        stub = hass.http
+        await web_mod.async_setup_web(hass)
+        first = [config.url_path for config in stub.static_configs]
+        assert first == ["/trip_count", "/trip_count/www"], first
+
+        # Retry with the flag cleared (the aftermath of a failed call):
+        # both prefixes already live, nothing may be re-registered.
+        hass.data[web_mod.WEB_DATA_KEY]["static"] = False
+        await web_mod.async_setup_web(hass)
+        assert [config.url_path for config in stub.static_configs] == first
+
+        # Partial window: only /trip_count reached the router before the
+        # failure; the retry registers exactly the missing prefix.
+        hass.data[web_mod.WEB_DATA_KEY].clear()
+        stub._router.registered = ["/trip_count"]
+        stub.static_configs.clear()
+        await web_mod.async_setup_web(hass)
+        assert [config.url_path for config in stub.static_configs] == [
+            "/trip_count/www"
+        ], stub.static_configs
+
+    asyncio.run(scenario())
+
+
+def test_check_cleanable_missing_until_warns_once(tmp_path, caplog):
+    """cleanable=on with a missing until warns once, never resets.
+
+    Nail for R2 #6: the missing-until branch used to be silent while the
+    neighboring unparseable branch warned — the auto reset was disabled
+    forever with no trace. Bad values warn once per value; the periodic
+    tick must not repeat the same warning every UPDATE_INTERVAL.
+    """
+
+    async def scenario():
+        hass = make_hass(tmp_path)
+        manager = TripCountData(hass, StubEntry())
+        await manager.async_initialize()
+        manager._set_cleanable_value(True)
+        manager.data["cleanable_until"] = None
+        with caplog.at_level(logging.WARNING):
+            assert manager._check_cleanable(dt_util.now()) is False
+            assert manager._check_cleanable(dt_util.now()) is False
+        assert "cleanable_until missing" in caplog.text
+        assert caplog.text.count("cleanable_until missing") == 1
+        assert manager.data["cleanable"] is True
+
+    asyncio.run(scenario())
+
+
+def test_check_cleanable_bad_value_warns_once_per_value(tmp_path, caplog):
+    """An unparseable until warns once; a changed value warns again.
+
+    Nail for R2 #6 (dedupe by value): identical bad values are warned
+    once, a new value must warn again so a fresh corruption is visible.
+    """
+
+    async def scenario():
+        hass = make_hass(tmp_path)
+        manager = TripCountData(hass, StubEntry())
+        await manager.async_initialize()
+        manager._set_cleanable_value(True)
+        manager.data["cleanable_until"] = "not-a-date"
+        with caplog.at_level(logging.WARNING):
+            for _ in range(3):
+                assert manager._check_cleanable(dt_util.now()) is False
+        assert caplog.text.count("unparseable cleanable_until") == 1
+        manager.data["cleanable_until"] = "also-bad"
+        assert manager._check_cleanable(dt_util.now()) is False
+        assert caplog.text.count("unparseable cleanable_until") == 2
 
     asyncio.run(scenario())

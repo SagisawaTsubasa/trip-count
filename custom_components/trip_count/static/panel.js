@@ -258,10 +258,13 @@ class TripCountPage extends HTMLElement {
   }
 
   async _mutate(url, day) {
-    // Invalidate any in-flight poll GET: it must not overwrite the
-    // mutation's response payload when it lands (R1 #2). The POST
-    // response itself is applied unconditionally.
-    this._seq += 1;
+    // Stamp this mutation at a fresh generation: any in-flight poll GET
+    // goes stale immediately (R1 #2), and the stamp also orders rapid
+    // mutations — when two POSTs settle out of order, the older stamp
+    // fails the settle guard so the LATER click's response always wins
+    // (R2 #4). A settled mutation bumps the counter again, so polls
+    // started while the POST was in flight cannot land either.
+    const seq = ++this._seq;
     const iso = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`;
     try {
       const response = await this._hass.fetchWithAuth(url, {
@@ -270,14 +273,19 @@ class TripCountPage extends HTMLElement {
         body: JSON.stringify({ date: iso }),
       });
       const payload = await response.json().catch(() => null);
+      if (seq !== this._seq) return; // superseded by a newer mutation/poll
       if (!response.ok || !payload || !payload.ok) {
         const key = payload && payload.error_key;
         throw new Error((key && ERROR_TEXT[key]) || (payload && payload.error) || `HTTP ${response.status}`);
       }
+      this._seq += 1;
       this._payload = payload; // response carries the refreshed payload
       this._toast = null;
       this._render();
     } catch (err) {
+      // Reachable via a fetchWithAuth rejection while a newer mutation or
+      // poll already bumped _seq: a stale error must not render either.
+      if (seq !== this._seq) return;
       this._toast = { text: (err && err.message) || String(err), ok: false };
       this._render();
     }
