@@ -53,6 +53,12 @@ const STYLE = `
   }
   .daycell.past { opacity: 1; }
   .daycell.on { background: var(--primary-color, #03a9f4); }
+  /* Away-hours heat tiers (two-layer model); the three-class selector
+     outranks .past/.daycell so the tier opacity always wins. */
+  .daycell.on.lvl1 { opacity: 0.35; }
+  .daycell.on.lvl2 { opacity: 0.55; }
+  .daycell.on.lvl3 { opacity: 0.78; }
+  .daycell.on.lvl4 { opacity: 1; }
   .daycell.today { outline: 1px solid var(--accent-color, #ff9800); }
   .foot {
     display: flex; gap: 14px; margin-top: 8px;
@@ -67,6 +73,19 @@ function el(tag, cls, text) {
   if (cls) node.className = cls;
   if (text !== undefined) node.textContent = text;
   return node;
+}
+
+function isoOf(d) {
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+// Away-hours opacity tier; thresholds in hours (same rule as the panel).
+function hourLevel(hours) {
+  if (hours >= 12) return "lvl4";
+  if (hours >= 8) return "lvl3";
+  if (hours >= 4) return "lvl2";
+  return "lvl1";
 }
 
 class TripCountCard extends HTMLElement {
@@ -131,21 +150,6 @@ class TripCountCard extends HTMLElement {
     this._render();
   }
 
-  _dayCovered(day, now) {
-    // shortcut: cells render in the browser's local timezone, same known
-    // boundary as the panel (a browser in another zone sees cells shifted
-    // by a day). Upgrade when a multi-zone user exists.
-    const d = day.getTime();
-    for (const trip of this._payload.trips) {
-      const start = new Date(trip.start);
-      const end = trip.end ? new Date(trip.end) : now;
-      const s = new Date(start.getFullYear(), start.getMonth(), start.getDate()).getTime();
-      const e = new Date(end.getFullYear(), end.getMonth(), end.getDate()).getTime();
-      if (d >= s && d <= e) return true;
-    }
-    return false;
-  }
-
   _render() {
     const style = document.createElement("style");
     style.textContent = STYLE;
@@ -192,7 +196,13 @@ class TripCountCard extends HTMLElement {
           continue;
         }
         const cell = el("div", "daycell");
-        if (this._dayCovered(day, now)) cell.classList.add("on");
+        const away = (this._payload.hours || {})[isoOf(day)] || 0;
+        if (away > 0) {
+          cell.classList.add("on");
+          cell.classList.add(hourLevel(away));
+          // The 8px cells have no legend; the hours ride the title.
+          cell.title = `${isoOf(day)} · 离家 ${away} 小时`;
+        }
         if (day.getTime() === today.getTime()) cell.classList.add("today");
         if (day <= today) cell.classList.add("past");
         col.append(cell);

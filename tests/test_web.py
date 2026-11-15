@@ -123,6 +123,27 @@ def test_data_view_serves_derived_payload(tmp_path):
             assert body["trips"] == []
             assert "now" in body
             assert "years" in body and "months" in body
+            # Full payload key set (wire contract): the hours maps are the
+            # heatmap's only data source — a renamed key must turn red here
+            # (the DOM tests read the mock, not web.py).
+            assert set(body) == {
+                "ok",
+                "now",
+                "trips",
+                "cleanable",
+                "cleanable_until",
+                "years",
+                "months",
+                "trips_per_year",
+                "trip_count",
+                "longest",
+                "open_trip",
+                "day_n",
+                "hours",
+                "years_hours",
+            }
+            assert body["hours"] == {}
+            assert body["years_hours"] == {}
         finally:
             await client.close()
 
@@ -266,3 +287,44 @@ def test_real_static_resource_canonical_is_prefix(tmp_path):
     """
     resource = aiohttp_web.StaticResource("/trip_count", str(tmp_path))
     assert resource.canonical == "/trip_count"
+
+
+def test_data_view_open_trip_full_shape(tmp_path):
+    """GET /data pins the OPEN-segment wire shape (F-567) + hours map.
+
+    The R2 full-shape nail only exercised a CLOSED segment; open trips
+    ride different branches (open_trip dict, day_n, open-ended longest)
+    and hours/years_hours are the heatmap's only data source. A dropped
+    branch or renamed key must turn red here, not in a browser.
+    """
+
+    async def scenario():
+        hass, manager = await _setup_manager(tmp_path)
+        now = dt_util.now()
+        manager.data[DATA_TRIPS] = [
+            {"start": (now - timedelta(days=2)).isoformat(), "end": None}
+        ]
+        client = await _make_client(hass)
+        try:
+            resp = await client.get(f"{API_BASE}/data")
+            assert resp.status == 200
+            body = await resp.json()
+            trip = body["trips"][0]
+            assert body["open_trip"] == trip
+            assert body["open_trip"]["end"] is None
+            assert isinstance(body["day_n"], int) and body["day_n"] >= 2
+            # The open segment crosses judge points and qualifies as the
+            # longest business trip (days = judge days, >= 1).
+            assert body["longest"]["days"] >= 1
+            assert body["longest"]["end"] is None
+            assert body["trip_count"] == 1
+            # hours: every day from the start through today carries hours.
+            assert body["hours"], "hours map must not be empty"
+            assert now.date().isoformat() in body["hours"]
+            for val in body["hours"].values():
+                assert isinstance(val, (int, float)) and val > 0
+            assert body["years_hours"], "years_hours must not be empty"
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())

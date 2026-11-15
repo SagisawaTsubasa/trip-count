@@ -336,6 +336,14 @@ def hours_by_day(data: dict, now: datetime) -> dict[date, float]:
     return {day: round(total / 3600, 2) for day, total in seconds.items()}
 
 
+def hours_by_year(data: dict, now: datetime) -> dict[int, float]:
+    """Return the away hours per year over ALL segments (stat-card source)."""
+    totals: dict[int, float] = {}
+    for day, val in hours_by_day(data, now).items():
+        totals[day.year] = totals.get(day.year, 0.0) + val
+    return {year: round(val, 2) for year, val in totals.items()}
+
+
 def days_by_year(data: dict, now: datetime, judge_hour: int) -> dict[int, int]:
     """Return business days per year (decision-point days), read-time derived."""
     counts: dict[int, int] = {}

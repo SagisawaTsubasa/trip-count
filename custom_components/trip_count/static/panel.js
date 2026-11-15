@@ -3,8 +3,10 @@
  *
  * Zero-build vanilla Web Component served from static/, mounted by the
  * FumihaHub shell as a page module. Data comes from
- * GET /api/trip_count/data (segments + server-derived stats); day cells
- * and 24h stripes are derived locally from the same segment list.
+ * GET /api/trip_count/data (segments + server-derived stats); year-grid
+ * cells render the server-derived away hours (payload.hours) as opacity
+ * tiers; month-view 24h stripes are derived locally from the same
+ * segment list.
  * Mutations (click a day cell) POST /api/trip_count/mark_day|undo_day and
  * re-render from the response payload — the server stays the single
  * judge (open-trip / future-day refusals come back as error keys).
@@ -95,6 +97,12 @@ const STYLE = `
   .daycell.past { opacity: 1; cursor: pointer; }
   .daycell.past:hover { outline: 2px solid var(--primary-color, #03a9f4); }
   .daycell.on { background: var(--primary-color, #03a9f4); }
+  /* Away-hours heat tiers (two-layer model). The three-class selector
+     outranks .past/.daycell so the tier opacity always wins. */
+  .daycell.on.lvl1 { opacity: 0.35; }
+  .daycell.on.lvl2 { opacity: 0.55; }
+  .daycell.on.lvl3 { opacity: 0.78; }
+  .daycell.on.lvl4 { opacity: 1; }
   .daycell.today { outline: 2px solid var(--accent-color, #ff9800); }
   .legend {
     display: flex; gap: 14px; margin-top: 10px; font-size: 12px;
@@ -136,6 +144,19 @@ function el(tag, cls, text) {
 
 function fmtDate(d) {
   return `${d.getMonth() + 1}月${d.getDate()}日 周${DOW_NAMES[d.getDay()]}`;
+}
+
+function isoOf(d) {
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+// Away-hours opacity tier; thresholds in hours (heat shading).
+function hourLevel(hours) {
+  if (hours >= 12) return "lvl4";
+  if (hours >= 8) return "lvl3";
+  if (hours >= 4) return "lvl2";
+  return "lvl1";
 }
 
 class TripCountPage extends HTMLElement {
@@ -193,20 +214,6 @@ class TripCountPage extends HTMLElement {
       segs.push({ start, end });
     }
     return segs;
-  }
-
-  _dayCovered(segs, day, now) {
-    // Same semantics as logic.iter_marked_dates: every calendar day a
-    // segment covers counts, an open segment extends through today.
-    for (const seg of segs) {
-      const s = new Date(seg.start.getFullYear(), seg.start.getMonth(), seg.start.getDate());
-      const e = seg.end
-        ? new Date(seg.end.getFullYear(), seg.end.getMonth(), seg.end.getDate())
-        : new Date(now.getFullYear(), now.getMonth(), now.getDate());
-      const d = new Date(day.getFullYear(), day.getMonth(), day.getDate());
-      if (d >= s && d <= e) return true;
-    }
-    return false;
   }
 
   _hourCovered(segs, day, hour, now) {
@@ -291,15 +298,21 @@ class TripCountPage extends HTMLElement {
       // Reachable via a fetchWithAuth rejection while a newer mutation
       // already bumped _mutSeq: a stale error must not render either.
       if (seq !== this._mutSeq) return;
+      // F-570: a settled FAILED mutation must also invalidate in-flight
+      // polls — without the bump their stale success responses land
+      // afterwards and clear this error toast before anyone reads it.
+      this._pollSeq += 1;
       this._toast = { text: (err && err.message) || String(err), ok: false };
       this._render();
     }
   }
 
   _toggleDay(day) {
-    const now = new Date(this._payload.now);
-    const segs = this._parseSegments();
-    if (this._dayCovered(segs, day, now)) {
+    // Same source the grid renders from (payload.hours): a grey cell
+    // offers mark_day, a shaded one undo_day — display and action can
+    // never disagree (single derivation point on the server).
+    const away = (this._payload.hours || {})[isoOf(day)] || 0;
+    if (away > 0) {
       this._mutate(API_UNDO, day);
     } else {
       this._mutate(API_MARK, day);
@@ -336,7 +349,7 @@ class TripCountPage extends HTMLElement {
       this._viewMonth = now.getMonth();
     }
     wrap.append(this._renderHead(now));
-    wrap.append(this._renderStats(now));
+    wrap.append(this._renderStats());
     wrap.append(this._renderYearGrid(now));
     wrap.append(this._renderMonthView(now));
     if (this._toast) {
@@ -348,7 +361,9 @@ class TripCountPage extends HTMLElement {
     const head = el("div", "head");
     head.append(el("h1", null, "出差天数统计"));
     if (this._payload.open_trip) {
-      head.append(el("span", "badge", `出差中 · 第 ${this._payload.day_n} 天`));
+      // open_trip is ALL-segment semantics (away from home), so the
+      // badge never claims a business trip for a grocery run.
+      head.append(el("span", "badge", `离家 · 第 ${this._payload.day_n} 天`));
     } else {
       head.append(el("span", "badge off", "在家"));
     }
@@ -358,19 +373,25 @@ class TripCountPage extends HTMLElement {
     return head;
   }
 
-  _renderStats(now) {
+  _renderStats() {
     const stats = el("div", "stats");
     const year = this._viewYear;
     const months = this._payload.months[String(year)] || {};
-    let monthTotal = 0;
-    if (year === now.getFullYear()) {
-      monthTotal = months[now.getMonth() + 1] || 0;
-    }
+    // F-569: the month stat follows the SELECTED month of the year nav,
+    // so any year shows real data — the old current-year gate made it
+    // render a hardcoded 0 for every other year.
+    const monthTotal = months[this._viewMonth + 1] || 0;
     const items = [
+      // Away-hours group (ALL segments) — the two-layer split.
+      [
+        `${year} 年离家小时`,
+        ((this._payload.years_hours || {})[year] || 0) + " <small>h</small>",
+      ],
+      // Business-trip group (decision-point segments only).
       [`${year} 年出差天数`, (this._payload.years[year] || 0) + " <small>天</small>"],
       [`${year} 年出差次数`, (this._payload.trips_per_year[year] || 0) + " <small>次</small>"],
       ["最长单次", (this._payload.longest ? this._payload.longest.days : 0) + " <small>天</small>"],
-      ["本月出差天数", monthTotal + " <small>天</small>"],
+      [`${this._viewMonth + 1} 月出差天数`, monthTotal + " <small>天</small>"],
     ];
     for (const [label, value] of items) {
       const stat = el("div", "stat");
@@ -384,7 +405,7 @@ class TripCountPage extends HTMLElement {
 
   _renderYearGrid(now) {
     const card = el("div", "card");
-    const segs = this._parseSegments();
+    const hoursMap = this._payload.hours || {};
     const years = this._yearsAvailable(now);
     const nav = el("div", "yearnav");
     const prev = el("button", null, "‹");
@@ -414,12 +435,17 @@ class TripCountPage extends HTMLElement {
           continue;
         }
         const cell = el("div", "daycell");
-        const covered = this._dayCovered(segs, day, now);
-        if (covered) cell.classList.add("on");
+        const away = hoursMap[isoOf(day)] || 0;
+        if (away > 0) {
+          cell.classList.add("on");
+          cell.classList.add(hourLevel(away));
+        }
         if (day.getTime() === today.getTime()) cell.classList.add("today");
         if (day <= today) {
           cell.classList.add("past");
-          cell.title = fmtDate(day) + (covered ? " · 出差（点击撤销）" : " · 补录为出差天");
+          cell.title =
+            fmtDate(day) +
+            (away ? ` · 离家 ${away} 小时（点击撤销）` : " · 补录为离家天");
           cell.addEventListener("click", () => this._toggleDay(day));
         }
         col.append(cell);
@@ -429,19 +455,19 @@ class TripCountPage extends HTMLElement {
     card.append(grid);
 
     const legend = el("div", "legend");
-    const on = el("span");
-    on.append(el("span", "sw"));
-    on.firstChild.style.background = "var(--primary-color, #03a9f4)";
-    on.append("出差天（点击撤销）");
-    const off = el("span");
-    off.append(el("span", "sw"));
-    off.firstChild.style.background = "var(--divider-color, #e0e0e0)";
-    off.append("非出差（点击补录）");
+    legend.append(el("span", null, "离家小时"));
+    for (const opacity of [0.35, 0.55, 0.78, 1]) {
+      const sw = el("span", "sw");
+      sw.style.background = "var(--primary-color, #03a9f4)";
+      sw.style.opacity = String(opacity);
+      legend.append(sw);
+    }
+    legend.append(el("span", null, "少 → 多"));
     const todayLegend = el("span");
     todayLegend.append(el("span", "sw"));
     todayLegend.firstChild.style.outline = "2px solid var(--accent-color, #ff9800)";
     todayLegend.append("今天");
-    legend.append(on, off, todayLegend);
+    legend.append(todayLegend);
     card.append(legend);
     return card;
   }
@@ -460,8 +486,8 @@ class TripCountPage extends HTMLElement {
       const row = el("div", "dayrow");
       const label = el("div", "dlabel");
       label.append(`${String(d).padStart(2, "0")} 周${DOW_NAMES[day.getDay()]}`);
-      const covered = this._dayCovered(segs, day, now);
-      if (covered) label.append(el("span", "on-day", " 出差"));
+      const away = (this._payload.hours || {})[isoOf(day)] || 0;
+      if (away > 0) label.append(el("span", "on-day", ` 离家 ${away} 小时`));
       row.append(label);
       const hours = el("div", "hours");
       const isToday = day.getTime() === today.getTime();

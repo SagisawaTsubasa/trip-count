@@ -844,3 +844,84 @@ def test_initialize_reads_judge_hour_options(tmp_path, caplog):
         assert "outside 0-23" in caplog.text
 
     asyncio.run(scenario())
+
+
+def test_static_registration_survives_partial_failure(tmp_path):
+    """A failing static call must not mark the failed prefix done (F-566).
+
+    done.add runs AFTER the await: if the first call succeeds and the
+    second raises, the ledger holds only the first prefix and a retry
+    registers exactly the missing one. The regression (done.add BEFORE
+    the await) would mark both prefixes done and silently skip
+    /trip_count/www forever.
+    """
+
+    async def scenario():
+        from custom_components.trip_count import web as web_mod
+
+        hass = make_hass(tmp_path)
+        stub = hass.http
+        fail_path = {"url": None}
+        original = stub.async_register_static_paths
+
+        async def flaky_register(configs):
+            """Match http.async_register_static_paths(configs)."""
+            for config in configs:
+                if config.url_path == fail_path["url"]:
+                    raise RuntimeError("static registration boom")
+            await original(configs)
+
+        stub.async_register_static_paths = flaky_register
+        fail_path["url"] = "/trip_count/www"
+        with pytest.raises(RuntimeError):
+            await web_mod.async_setup_web(hass)
+        flags = hass.data[web_mod.WEB_DATA_KEY]
+        # The first prefix IS recorded; the failed one must NOT be.
+        assert flags["static_done"] == {"/trip_count"}
+        assert [c.url_path for c in stub.static_configs] == ["/trip_count"]
+
+        # Retry (entry reload) registers exactly the missing prefix.
+        fail_path["url"] = None
+        await web_mod.async_setup_web(hass)
+        assert [c.url_path for c in stub.static_configs] == ["/trip_count/www"]
+        assert flags["static_done"] == {"/trip_count", "/trip_count/www"}
+
+    asyncio.run(scenario())
+
+
+def test_setup_web_registers_views_and_hub_page(tmp_path):
+    """async_setup_web registers 3 views and the hub descriptor (F-571).
+
+    The registration face had zero assertions: a silently dropped view or
+    a hub descriptor with a wrong module URL would only surface in a
+    browser. The pins: view names, the login-level auth surface, the
+    descriptor shape, and no duplicate page on a reload.
+    """
+
+    async def scenario():
+        from custom_components.trip_count import web as web_mod
+        from custom_components.trip_count.const import (
+            HUB_PAGE_ID,
+            HUB_REGISTRY_KEY,
+        )
+
+        hass = make_hass(tmp_path)
+        hass.data[HUB_REGISTRY_KEY] = {}
+        await web_mod.async_setup_web(hass)
+        names = sorted(view.name for view in hass.http.views)
+        assert names == [
+            "api:trip_count:data",
+            "api:trip_count:mark_day",
+            "api:trip_count:undo_day",
+        ]
+        assert all(view.requires_auth for view in hass.http.views)
+        descriptor = hass.data[HUB_REGISTRY_KEY].get(HUB_PAGE_ID)
+        assert descriptor is not None
+        assert descriptor["module_url"].startswith("/trip_count/panel.js")
+        assert descriptor["element"] == web_mod.PANEL_ELEMENT
+
+        # A reload (flags intact) must not duplicate the page.
+        await web_mod.async_setup_web(hass)
+        assert list(hass.data[HUB_REGISTRY_KEY]) == [HUB_PAGE_ID]
+
+    asyncio.run(scenario())
