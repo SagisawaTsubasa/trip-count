@@ -53,6 +53,14 @@ def _build_app(hass) -> aiohttp_web.Application:
         _DayMutationView(SERVICE_MARK_DAY),
         _DayMutationView(SERVICE_UNDO_DAY),
     ):
+        # R2 #3: pin the auth surface on the class attributes themselves.
+        # HA 2026.1.3's HomeAssistantView (helpers/http.py) declares only
+        # requires_auth and has NO requires_admin attribute at all (the
+        # R2 report's suggested `is False` assert cannot even run), and
+        # auth is enforced by HA's auth middleware reading
+        # request[KEY_AUTHENTICATED], which the middleware above mirrors.
+        assert view.requires_auth is True
+        assert getattr(view, "requires_admin", None) is None
         view.register(hass, app, app.router)
     return app
 
@@ -173,21 +181,54 @@ def test_post_error_key_paths(tmp_path):
 
 
 def test_mark_then_undo_round_trip(tmp_path):
-    """POST mark_day then undo_day mutate storage and echo the payload."""
+    """POST mark_day then undo_day mutate storage and echo the payload.
+
+    R2 #3: the marked payload is asserted on its FULL shape — every key
+    the panel and the Lovelace card consume (years, months, trips_per_year,
+    trip_count, longest.days, open_trip, day_n, cleanable, cleanable_until)
+    — so renaming a payload key in web.py turns this suite red instead of
+    silently breaking both frontends (the DOM tests read the mock, not
+    web.py).
+    """
 
     async def scenario():
         hass, _manager = await _setup_manager(tmp_path)
         client = await _make_client(hass)
         try:
-            yesterday = (dt_util.now() - timedelta(days=1)).date().isoformat()
-            resp = await client.post(f"{API_BASE}/mark_day", json={"date": yesterday})
+            yesterday = (dt_util.now() - timedelta(days=1)).date()
+            resp = await client.post(
+                f"{API_BASE}/mark_day", json={"date": yesterday.isoformat()}
+            )
             assert resp.status == 200
             body = await resp.json()
             assert body["ok"] is True
             assert len(body["trips"]) == 1
-            resp = await client.post(f"{API_BASE}/undo_day", json={"date": yesterday})
+            year = yesterday.year
+            # JSON object keys are always strings on the wire — this is the
+            # exact shape panel.js/card.js consume (numeric access coerces).
+            assert body["years"] == {str(year): 1}
+            assert body["months"] == {str(year): {str(yesterday.month): 1}}
+            assert body["trips_per_year"] == {str(year): 1}
+            assert body["trip_count"] == 1
+            assert body["longest"]["days"] == 1
+            assert body["longest"]["start"] == body["trips"][0]["start"]
+            assert body["open_trip"] is None
+            assert body["day_n"] is None
+            assert body["cleanable"] is False
+            assert body["cleanable_until"] is None
+            resp = await client.post(
+                f"{API_BASE}/undo_day", json={"date": yesterday.isoformat()}
+            )
             assert resp.status == 200
-            assert (await resp.json())["trips"] == []
+            undone = await resp.json()
+            assert undone["trips"] == []
+            assert undone["years"] == {}
+            assert undone["months"] == {}
+            assert undone["trips_per_year"] == {}
+            assert undone["trip_count"] == 0
+            assert undone["longest"] is None
+            assert undone["open_trip"] is None
+            assert undone["day_n"] is None
         finally:
             await client.close()
 

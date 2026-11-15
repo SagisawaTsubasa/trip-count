@@ -31,7 +31,7 @@ globalThis.document = dom.window.document;
 globalThis.HTMLElement = dom.window.HTMLElement;
 globalThis.customElements = dom.window.customElements;
 
-const { createMockHass } = await import(
+const { createMockHass, jsonResponse } = await import(
   pathToFileURL(path.join(repo, "dev", "mock-trip-api.mjs")).href
 );
 await import(
@@ -155,10 +155,15 @@ function firstStatNum(el) {
     releaseGet = resolve;
   });
   const mock = createMockHass({ trips: fixtureTrips(), now: NOW });
+  // Freeze the payload BEFORE the mutation (R2 #2): the parked GET must
+  // answer with the pre-mutation snapshot. Recomputing mock.payload()
+  // after releaseGet made the old pin vacuous — it answered with the
+  // post-mutation value, so deleting the seq guard still passed.
+  const frozen = mock.payload();
   const seqMock = {
     language: "zh-Hans",
     fetchWithAuth(url, opts = {}) {
-      if (!opts.method) return parkedGet.then(() => mock.fetchWithAuth(url, opts));
+      if (!opts.method) return parkedGet.then(() => jsonResponse(frozen));
       return mock.fetchWithAuth(url, opts);
     },
   };
@@ -174,6 +179,63 @@ function firstStatNum(el) {
   assert.ok(
     firstStatNum(el).startsWith("15"),
     `stale poll must not overwrite the mutation payload: ${firstStatNum(el)}`,
+  );
+  el.remove();
+}
+
+// -- _mutate out-of-order responses: the later click wins (R2 #4) --------
+{
+  const mock = createMockHass({ trips: fixtureTrips(), now: NOW });
+  const el = mountPanel(mock);
+  await until(
+    () => el.shadowRoot && el.shadowRoot.querySelector(".stats"),
+    "ooo stats",
+  );
+  // Park every POST: the two rapid clicks must not be able to see each
+  // other's response before both settle.
+  const pending = new Map();
+  el.hass = {
+    language: "zh-Hans",
+    fetchWithAuth(url, opts = {}) {
+      if (!opts.method) return mock.fetchWithAuth(url, opts);
+      return new Promise((resolve) => {
+        pending.set(JSON.parse(opts.body).date, resolve);
+      });
+    },
+  };
+  // A = mark 8-25 (unmarked in the fixture), B = undo 8-24 (covered by
+  // the 8-20..8-24 segment). Both POSTs park, then settle in REVERSE
+  // order: B (later click) first with a fresh payload, A (earlier click)
+  // last with a stale one — the stale response must be discarded.
+  const base = mock.payload();
+  const stale = { ...base, years: { ...base.years, 2026: 91 } };
+  const fresh = { ...base, years: { ...base.years, 2026: 93 } };
+  const dayCell = (d) =>
+    el.shadowRoot.querySelectorAll(".monthcol")[7].children[d];
+  (
+    await until(() => {
+      const cell = dayCell(25);
+      return cell && cell.classList.contains("past") ? cell : null;
+    }, "ooo day 25")
+  ).click();
+  (
+    await until(() => {
+      const cell = dayCell(24);
+      return cell && cell.classList.contains("past") ? cell : null;
+    }, "ooo day 24")
+  ).click();
+  await tick();
+  assert.ok(
+    pending.has("2026-08-25") && pending.has("2026-08-24"),
+    "both POSTs parked",
+  );
+  pending.get("2026-08-24")(jsonResponse(fresh)); // later click settles first
+  await until(() => firstStatNum(el).startsWith("93"), "fresh payload renders");
+  pending.get("2026-08-25")(jsonResponse(stale)); // earlier click settles last
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.ok(
+    firstStatNum(el).startsWith("93"),
+    `stale mutation response must be discarded: ${firstStatNum(el)}`,
   );
   el.remove();
 }
