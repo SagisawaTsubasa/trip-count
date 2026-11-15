@@ -860,3 +860,44 @@ def test_mark_day_prev_match_uses_local_days():
     assert len(trips) == 1
     end = datetime.fromisoformat(trips[0][TRIP_END])
     assert end.date() == date(2026, 8, 28)
+
+def test_mark_day_not_blocked_by_zero_hour_days():
+    """mark_day uses the HOURS threshold, not the date interval (F-639).
+
+    Two supported shapes used to become permanent grey cells: a
+    tolerance-clamped zero-length segment [now, now] and a segment
+    ending 10 seconds after midnight (both round to 0.00h). The old
+    date-interval check refused mark_day for those days while the
+    panel offered it (hours showed 0) — the click silently did
+    nothing and the day was unmarkable forever.
+    """
+    now = dt(2026, 8, 31, 10)
+    zero_len = {DATA_TRIPS: [seg(now, now)]}
+    assert mark_day(zero_len, date(2026, 8, 31), now) is True
+    assert hours_by_day(zero_len, now)[date(2026, 8, 31)] > 0
+    # Self-heal check: the clamped duplicate merges on the next load.
+    assert normalize_trips(zero_len, now) is False
+
+
+def test_mark_day_not_blocked_by_midnight_blink_segment():
+    """A segment ending 10s after midnight is 0.00h but markable.
+
+    The 00:00:10 back press leaves a 10-second segment: hours rounds
+    it to 0.0 (grey cell), and mark_day must accept the backfill
+    instead of silently refusing it behind the date interval.
+    """
+    now = dt(2026, 8, 31, 10)
+    blink = {
+        DATA_TRIPS: [
+            {
+                TRIP_START: "2026-08-30T00:00:00+08:00",
+                TRIP_END: "2026-08-30T00:00:10+08:00",
+            }
+        ]
+    }
+    assert hours_by_day(blink, now).get(date(2026, 8, 30), 0) == 0
+    assert mark_day(blink, date(2026, 8, 30), now) is True
+    assert hours_by_day(blink, now)[date(2026, 8, 30)] > 0
+    # The blink segment and the backfilled full day merge on reload.
+    assert normalize_trips(blink, now) is True
+    assert len(blink[DATA_TRIPS]) == 1
