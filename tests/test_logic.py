@@ -771,3 +771,92 @@ def test_undo_day_matches_local_days_across_offsets():
     # The remaining segment must end at local 8/31 23:59:59.999999.
     end = datetime.fromisoformat(trips[0][TRIP_END])
     assert end.date() == date(2026, 8, 31)
+
+
+def test_trips_per_year_uses_local_start_year():
+    """trips_per_year attributes to the LOCAL start year (F-615).
+
+    The segment 2025-12-31T20:00-05:00 -> 2026-01-02T10:00-05:00 is
+    local (+08:00) 2026-01-01 09:00 -> 2026-01-02 23:00 with the 1/2
+    04:00 point inside: days_by_year claims {2026: 1}, so the count
+    must live in 2026 too — the old stored-offset start.year put it
+    in 2025, a year with no hours and no nav entry.
+    """
+    now = dt(2026, 1, 2, 23)
+    data = {
+        DATA_TRIPS: [
+            {
+                TRIP_START: "2025-12-31T20:00:00-05:00",
+                TRIP_END: "2026-01-02T10:00:00-05:00",
+            }
+        ]
+    }
+    assert days_by_year(data, now, 4) == {2026: 1}
+    assert trip_count(data, now, 4) == 1
+    assert trips_per_year(data, now, 4) == {2026: 1}
+    assert hours_by_day(data, now) == {
+        date(2026, 1, 1): 15.0,
+        date(2026, 1, 2): 23.0,
+    }
+
+
+def test_mark_day_coverage_uses_local_days():
+    """mark_day's overlap check asks LOCAL days (F-619, coverage side).
+
+    The segment 8/24 12:00-22:00 (-05:00) is local 8/25 01:00-11:00:
+    marking local 8/25 must be refused as already covered — the old
+    stored dates (8/24..8/24) accepted it and created a duplicate
+    segment.
+    """
+    now = dt(2026, 8, 25, 12)
+    data = {
+        DATA_TRIPS: [
+            {
+                TRIP_START: "2026-08-24T12:00:00-05:00",
+                TRIP_END: "2026-08-24T22:00:00-05:00",
+            }
+        ]
+    }
+    assert mark_day(data, date(2026, 8, 25), now) is False
+    assert len(data[DATA_TRIPS]) == 1
+
+
+def test_mark_day_nxt_match_uses_local_days():
+    """mark_day's next-segment match asks LOCAL days (F-619, nxt side).
+
+    The open segment starts 8/28 01:00 (+13:00 stored) = local 8/27
+    20:00: marking local 8/26 must pull its start back to 8/26 00:00
+    as ONE segment — the old stored date 8/28 missed the match and
+    created an orphan second segment.
+    """
+    now = dt(2026, 8, 26, 23)
+    data = {DATA_TRIPS: [{"start": "2026-08-28T01:00:00+13:00", "end": None}]}
+    assert mark_day(data, date(2026, 8, 26), now) is True
+    trips = data[DATA_TRIPS]
+    assert len(trips) == 1
+    assert trips[0][TRIP_END] is None
+    assert datetime.fromisoformat(trips[0][TRIP_START]).date() == date(2026, 8, 26)
+
+
+def test_mark_day_prev_match_uses_local_days():
+    """mark_day's previous-segment match asks LOCAL days (F-619, prev).
+
+    The closed segment ends 8/28 04:00 (+13:00 stored) = local 8/27
+    23:00: marking local 8/28 must EXTEND this segment (prev match) —
+    the old stored end date 8/28 missed the day-1 match and created
+    an orphan second segment.
+    """
+    now = dt(2026, 8, 28, 12)
+    data = {
+        DATA_TRIPS: [
+            {
+                TRIP_START: "2026-08-27T20:00:00+13:00",
+                TRIP_END: "2026-08-28T04:00:00+13:00",
+            }
+        ]
+    }
+    assert mark_day(data, date(2026, 8, 28), now) is True
+    trips = data[DATA_TRIPS]
+    assert len(trips) == 1
+    end = datetime.fromisoformat(trips[0][TRIP_END])
+    assert end.date() == date(2026, 8, 28)

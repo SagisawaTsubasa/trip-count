@@ -89,7 +89,16 @@ function statNum(el, index) {
   assert.ok(nums[1].textContent.startsWith("11"), `year days: ${nums[1].textContent}`);
   assert.ok(nums[2].textContent.startsWith("2"), `year trips: ${nums[2].textContent}`);
   assert.ok(nums[3].textContent.startsWith("4"), `longest: ${nums[3].textContent}`);
-  assert.ok(nums[4].textContent.startsWith("1"), `month days: ${nums[4].textContent}`);
+  // The selected month follows the runner-local month of payload.now
+  // (panel initializes _viewMonth from it), so derive the expectation
+  // from the same source instead of hard-coding a zone (F-618).
+  const localMonth = new Date(NOW).getMonth() + 1;
+  assert.ok(
+    nums[4].textContent.startsWith(
+      String(fixture.months["2026"][localMonth] ?? 0),
+    ),
+    `month days: ${nums[4].textContent}`,
+  );
   const dayCell = (m, d) => el.shadowRoot.querySelectorAll(".monthcol")[m].children[d];
   assert.ok(dayCell(7, 20).classList.contains("on"), "8-20 marked");
   assert.ok(!dayCell(7, 25).classList.contains("on"), "8-25 unmarked");
@@ -323,6 +332,10 @@ function statNum(el, index) {
   const parkedGet = new Promise((resolve) => {
     releaseGet = resolve;
   });
+  let releasePost;
+  const parkedPost = new Promise((resolve) => {
+    releasePost = resolve;
+  });
   const mock = createMockHass({ trips: fixtureTrips(), now: NOW });
   const el = mountPanel(mock);
   await until(
@@ -330,14 +343,20 @@ function statNum(el, index) {
     "f570 stats",
   );
   const frozen = mock.payload(); // the parked GET answers pre-mutation
+  let postSettled = false;
   el.hass = {
     language: "zh-Hans",
     fetchWithAuth(url, opts = {}) {
       if (!opts.method) return parkedGet.then(() => jsonResponse(frozen));
-      return new Response(
-        JSON.stringify({ ok: false, error_key: "undo_day_in_open_trip" }),
-        { status: 400, headers: { "Content-Type": "application/json" } },
-      );
+      // Park the POST so the poll can genuinely be IN FLIGHT when the
+      // mutation fails (the old nail never issued a GET -> vacuous).
+      return parkedPost.then(() => {
+        postSettled = true;
+        return new Response(
+          JSON.stringify({ ok: false, error_key: "undo_day_in_open_trip" }),
+          { status: 400, headers: { "Content-Type": "application/json" } },
+        );
+      });
     },
   };
   const dayCell = () =>
@@ -348,9 +367,14 @@ function statNum(el, index) {
       return cell && cell.classList.contains("on") ? cell : null;
     }, "f570 covered cell")
   ).click();
+  await tick(); // the POST is parked mid-flight now
+  el._refresh(); // an in-flight poll with the LATER poll number
+  await tick();
+  releasePost(); // the POST settles with the error
   await until(() => el.shadowRoot.querySelector(".toast"), "f570 error toast");
-  releaseGet(); // stale pre-mutation poll lands AFTER the failure
+  releaseGet(); // the stale pre-mutation poll lands AFTER the failure
   await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.ok(postSettled, "the POST must have settled with the error");
   assert.ok(
     el.shadowRoot.querySelector(".toast"),
     "error toast must survive a stale poll (F-570)",
@@ -408,6 +432,36 @@ function statNum(el, index) {
     "最长单次",
     "9 月出差天数",
   ]);
+  el.remove();
+}
+
+// -- month-view 24h stripes (F-620) --------------------------------------
+// TZ premise: the runner runs with TZ=Asia/Shanghai (CI env; the dev
+// machine is +08:00). _hourCovered renders in the browser's local zone
+// by design (documented shortcut in panel.js).
+{
+  const mock = createMockHass({ trips: fixtureTrips(), now: NOW });
+  const el = mountPanel(mock);
+  await until(
+    () => el.shadowRoot && el.shadowRoot.querySelector(".stats"),
+    "stripe stats",
+  );
+  el._viewYear = 2026;
+  el._viewMonth = 8; // September
+  el._render();
+  await tick();
+  const rows = el.shadowRoot.querySelectorAll(".monthview .dayrow");
+  const sep1on = rows[0].querySelectorAll(".hourcell.on").length;
+  // 9/1 is covered 00:00-10:00 by the open segment -> 10 lit cells.
+  assert.equal(sep1on, 10, `9/1 stripe lit hours: ${sep1on}`);
+  const onDay = rows[0].querySelector(".on-day");
+  assert.ok(
+    onDay && onDay.textContent.includes("10"),
+    `9/1 on-day label: ${onDay && onDay.textContent}`,
+  );
+  const sep2on = rows[1].querySelectorAll(".hourcell.on").length;
+  assert.equal(sep2on, 0, `9/2 stripe must be dark: ${sep2on}`);
+  assert.equal(rows[1].querySelector(".on-day"), null, "9/2 has no on-day label");
   el.remove();
 }
 

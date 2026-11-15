@@ -515,6 +515,13 @@ def test_platform_modules_import_and_translation_keys_exist():
     )
 
     pkg_dir = Path(__file__).resolve().parents[1] / "custom_components" / "trip_count"
+    # F-621: web.py registers HomeAssistantView on hass.http at setup;
+    # core.py defaults hass.http to None and bootstrap only assigns it
+    # when the http component loads, so a minimal HA (no default_config)
+    # needs the declared dependency or the whole entry setup dies.
+    manifest = json.loads((pkg_dir / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["domain"] == "trip_count"
+    assert "http" in manifest.get("dependencies", [])
     trees = {
         name: json.loads((pkg_dir / rel).read_text(encoding="utf-8"))
         for name, rel in (

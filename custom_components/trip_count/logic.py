@@ -394,14 +394,21 @@ def trip_count(data: dict, now: datetime, judge_hour: int) -> int:
 
 
 def trips_per_year(data: dict, now: datetime, judge_hour: int) -> dict[int, int]:
-    """Return business trips per year, attributed to the start year."""
+    """Return business trips per year, attributed to the LOCAL start year.
+
+    The attribution year is the segment start's wall-calendar year in
+    the configured zone (F-615) — the same day attribution days_by_year
+    uses, so a trip can never be counted in a year that has no other
+    data and no nav entry.
+    """
     counts: dict[int, int] = {}
     for trip in data.get(DATA_TRIPS, []):
         if not _trip_judged_days(trip, now, judge_hour):
             continue
         start = _parse_datetime(trip.get(TRIP_START))
         if start is not None:
-            counts[start.year] = counts.get(start.year, 0) + 1
+            start_day = _local_date(start, now.tzinfo)
+            counts[start_day.year] = counts.get(start_day.year, 0) + 1
     return counts
 
 
