@@ -240,6 +240,57 @@ function firstStatNum(el) {
   el.remove();
 }
 
+// -- a poll issued mid-POST cannot swallow the mutation (R3 #4) ----------
+{
+  let releaseGet;
+  const parkedGet = new Promise((resolve) => {
+    releaseGet = resolve;
+  });
+  let releasePost;
+  const parkedPost = new Promise((resolve) => {
+    releasePost = resolve;
+  });
+  const mock = createMockHass({ trips: fixtureTrips(), now: NOW });
+  const el = mountPanel(mock);
+  await until(
+    () => el.shadowRoot && el.shadowRoot.querySelector(".stats"),
+    "swallow stats",
+  );
+  const frozen = mock.payload(); // the parked GET answers pre-mutation
+  el.hass = {
+    language: "zh-Hans",
+    fetchWithAuth(url, opts = {}) {
+      if (!opts.method) return parkedGet.then(() => jsonResponse(frozen));
+      return parkedPost.then(() => mock.fetchWithAuth(url, opts));
+    },
+  };
+  // Click mark 8-25 (the POST parks), then the 30s poll fires mid-POST
+  // and parks too — the poll now carries the LARGER number.
+  const dayCell = () => el.shadowRoot.querySelectorAll(".monthcol")[7].children[25];
+  (
+    await until(() => {
+      const cell = dayCell();
+      return cell && cell.classList.contains("past") ? cell : null;
+    }, "swallow day 25")
+  ).click();
+  await tick();
+  el._refresh();
+  await tick();
+  // The poll lands FIRST with the stale pre-mutation snapshot; under the
+  // old shared counter the POST response was then discarded (mutation
+  // lost, error toast path equally swallowed). The mutation must win.
+  releaseGet();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  releasePost();
+  await until(() => firstStatNum(el).startsWith("15"), "mutation still lands");
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.ok(
+    firstStatNum(el).startsWith("15"),
+    `late poll must not discard the settled mutation: ${firstStatNum(el)}`,
+  );
+  el.remove();
+}
+
 // -- dev server static mapping (panel + card assets, R1 #7) --------------
 async function startServe() {
   let lastErr;

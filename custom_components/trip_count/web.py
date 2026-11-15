@@ -290,39 +290,36 @@ async def async_setup_web(hass: HomeAssistant) -> None:
         hass.http.register_view(_DayMutationView(SERVICE_UNDO_DAY))
         flags["views"] = True
 
-    if not flags.get("static"):
-        static_dir = Path(__file__).parent / "static"
-        www_dir = Path(__file__).parent / "www"
-        # One registration call for both static roots (panel + Lovelace card
-        # asset under /trip_count/www), as the HA API allows — the previous
-        # two awaits left a half-registered window (first path live, flag
-        # unset) if the second call failed (trip-viz-124 R1 #10).
-        # trip-viz-124 R2 #1, VM-verified: nested prefixes need NO specific
-        # order — aiohttp 3.13.3 (the version HA 2026.1.3 pins) resolves
-        # /trip_count/www/* to the /trip_count/www resource regardless of
-        # registration order (UrlDispatcher.resolve walks the URL parts
-        # backwards through its resource index, most explicit match first),
-        # so the reported 404 shadowing cannot happen and the order stays.
-        # The only real defect left in this block is that half-registered
-        # window: a mid-list failure keeps the earlier prefix live with the
-        # flag unset, and a retry would re-register it — aiohttp 3.13.3
-        # accepts duplicate prefixes silently and then shadows the
-        # duplicate behind the first one (dead resource). Skip prefixes the
-        # router already has: aiohttp exposes no public removal API, so
-        # filtering the request list via the public canonical property
-        # upholds the same at-most-one-per-prefix invariant with the
-        # smallest possible change.
-        registered = {
-            resource.canonical for resource in hass.http.app.router.resources()
-        }
-        wanted = [
-            StaticPathConfig(URL_BASE, str(static_dir), cache_headers=False),
-            StaticPathConfig(f"{URL_BASE}/www", str(www_dir), cache_headers=False),
-        ]
-        await hass.http.async_register_static_paths(
-            [config for config in wanted if config.url_path not in registered]
-        )
-        flags["static"] = True
+    # Static roots (panel + Lovelace card asset under /trip_count/www).
+    # Nested prefixes need NO specific order — aiohttp 3.13.3 (the version
+    # HA 2026.1.3 pins) resolves /trip_count/www/* to the /trip_count/www
+    # resource regardless of registration order (VM-verified, R2 #1).
+    # Half-registration window defense (trip-viz-124 R3 #1): per-prefix
+    # all-or-nothing registration with the flags["static_done"] set as the
+    # exact ledger — a failed call for one prefix leaves the other
+    # recorded, and a retry registers exactly the missing one (HA's batch
+    # register loop leaves earlier resources live when a later one
+    # raises). Deliberately NO router introspection: the R2 guard read
+    # `resource.canonical` off router.resources(), coupling the ledger to
+    # aiohttp internals. The R3 report's AttributeError premise was
+    # falsified by our own VM nail — canonical == the prefix DOES exist
+    # on 3.13.3 (the earlier probe's D2-RESOURCE line had queried the
+    # private _canonical_path under a "canonical=" label) — but the
+    # coupling was still wrong-shaped bookkeeping: it re-derives state
+    # the flags already hold and would mis-skip if a foreign resource's
+    # canonical collided with our url_path. Flags bookkeeping never
+    # touches the router's shape.
+    done = flags.setdefault("static_done", set())
+    static_dir = Path(__file__).parent / "static"
+    www_dir = Path(__file__).parent / "www"
+    for config in (
+        StaticPathConfig(URL_BASE, str(static_dir), cache_headers=False),
+        StaticPathConfig(f"{URL_BASE}/www", str(www_dir), cache_headers=False),
+    ):
+        if config.url_path in done:
+            continue
+        await hass.http.async_register_static_paths([config])
+        done.add(config.url_path)
 
     _register_page(hass, flags)
 

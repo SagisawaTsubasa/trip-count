@@ -55,12 +55,15 @@ def _build_app(hass) -> aiohttp_web.Application:
     ):
         # R2 #3: pin the auth surface on the class attributes themselves.
         # HA 2026.1.3's HomeAssistantView (helpers/http.py) declares only
-        # requires_auth and has NO requires_admin attribute at all (the
-        # R2 report's suggested `is False` assert cannot even run), and
-        # auth is enforced by HA's auth middleware reading
+        # requires_auth; auth is enforced by HA's auth middleware reading
         # request[KEY_AUTHENTICATED], which the middleware above mirrors.
+        # R3 #6: the pin asserts the PROJECT property "no admin gate"
+        # (getattr default False), not the framework's current shape — a
+        # harmless upstream `requires_admin = False` class attribute must
+        # not turn this red, while `requires_admin = None` (meaningless)
+        # fails the `is False` identity.
         assert view.requires_auth is True
-        assert getattr(view, "requires_admin", None) is None
+        assert getattr(view, "requires_admin", False) is False
         view.register(hass, app, app.router)
     return app
 
@@ -185,10 +188,11 @@ def test_mark_then_undo_round_trip(tmp_path):
 
     R2 #3: the marked payload is asserted on its FULL shape — every key
     the panel and the Lovelace card consume (years, months, trips_per_year,
-    trip_count, longest.days, open_trip, day_n, cleanable, cleanable_until)
-    — so renaming a payload key in web.py turns this suite red instead of
-    silently breaking both frontends (the DOM tests read the mock, not
-    web.py).
+    trip_count, longest.days, open_trip, day_n, cleanable, cleanable_until,
+    trips[].start/end and longest.start/end — the literal wire keys
+    panel.js/card.js read) — so renaming a payload key in web.py turns
+    this suite red instead of silently breaking both frontends (the DOM
+    tests read the mock, not web.py).
     """
 
     async def scenario():
@@ -212,6 +216,15 @@ def test_mark_then_undo_round_trip(tmp_path):
             assert body["trip_count"] == 1
             assert body["longest"]["days"] == 1
             assert body["longest"]["start"] == body["trips"][0]["start"]
+            # Wire-format line keys (R3 #5): trips entries travel with the
+            # literal "start"/"end" keys panel.js and card.js read; a
+            # renamed logic.TRIP_END must turn THIS suite red — test_logic
+            # asserts via the constants, so without this nail every closed
+            # segment silently became "open" in both frontends.
+            trip = body["trips"][0]
+            assert set(trip) == {"start", "end"}
+            assert trip["end"] is not None
+            assert set(body["longest"]) == {"start", "end", "days"}
             assert body["open_trip"] is None
             assert body["day_n"] is None
             assert body["cleanable"] is False
@@ -233,3 +246,23 @@ def test_mark_then_undo_round_trip(tmp_path):
             await client.close()
 
     asyncio.run(scenario())
+
+
+def test_real_static_resource_canonical_is_prefix(tmp_path):
+    """A real aiohttp StaticResource's canonical IS the registered prefix.
+
+    Anti-invention nail (trip-viz-124 R3 #1/#3): the R2 guard read
+    `resource.canonical` off router.resources() and the R2 stub
+    "mirrored" it by inventing a fake surface — no gate ever compared
+    either against a real aiohttp object. The R3 report claimed the
+    attribute does not exist on aiohttp 3.13.3, citing a probe whose
+    D2-RESOURCE line had actually queried the private _canonical_path
+    under a "canonical=" label; THIS nail, run against real aiohttp
+    3.13.3 in the VM gate, falsified that premise — canonical equals
+    the registered prefix (it is abstract on AbstractResource, so every
+    concrete resource implements it). The true shape is pinned here so
+    any future guard or stub assuming a different canonical contract
+    turns red in CI.
+    """
+    resource = aiohttp_web.StaticResource("/trip_count", str(tmp_path))
+    assert resource.canonical == "/trip_count"

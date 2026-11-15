@@ -144,7 +144,8 @@ class TripCountPage extends HTMLElement {
     this._hass = null;
     this._payload = null; // single data source (R1)
     this._timer = null;
-    this._seq = 0;
+    this._pollSeq = 0; // GET generation (invalidated by settled mutations)
+    this._mutSeq = 0; // POST generation (orders rapid clicks)
     this._viewYear = null; // selected year in the year nav
     this._viewMonth = null; // selected month index for the month view
     this._toast = null; // {text, ok}
@@ -172,7 +173,8 @@ class TripCountPage extends HTMLElement {
   disconnectedCallback() {
     // Kill in-flight fetches: a stale response must not render into a
     // detached DOM after the hub unmounted this page.
-    this._seq += 1;
+    this._pollSeq += 1;
+    this._mutSeq += 1;
     if (this._timer) {
       clearInterval(this._timer);
       this._timer = null;
@@ -236,15 +238,15 @@ class TripCountPage extends HTMLElement {
   }
 
   async _refresh() {
-    const seq = ++this._seq;
+    const seq = ++this._pollSeq;
     try {
       const payload = await this._fetch();
-      if (seq !== this._seq) return;
+      if (seq !== this._pollSeq) return;
       this._payload = payload;
       this._toast = null; // a successful poll clears a stale error banner (R1 #4)
       this._render();
     } catch (err) {
-      if (seq !== this._seq) return;
+      if (seq !== this._pollSeq) return;
       const wrap = this._root.querySelector(".wrap");
       if (wrap && !this._payload) {
         wrap.replaceChildren(
@@ -258,13 +260,16 @@ class TripCountPage extends HTMLElement {
   }
 
   async _mutate(url, day) {
-    // Stamp this mutation at a fresh generation: any in-flight poll GET
-    // goes stale immediately (R1 #2), and the stamp also orders rapid
-    // mutations — when two POSTs settle out of order, the older stamp
-    // fails the settle guard so the LATER click's response always wins
-    // (R2 #4). A settled mutation bumps the counter again, so polls
-    // started while the POST was in flight cannot land either.
-    const seq = ++this._seq;
+    // Two generations (trip-viz-124 R3 #4): polls and mutations each
+    // carry their own counter, so a mutation is superseded only by a
+    // LATER mutation, never by a poll that merely issued after the click
+    // — under the old shared counter a poll with the larger number
+    // landing first discarded the POST response and swallowed its
+    // payload AND its error toast for up to one poll period. The R1 #2
+    // and R2 #4 guarantees still hold: the later click wins, and a
+    // settled mutation bumps _pollSeq so polls issued while the POST was
+    // in flight cannot land after it.
+    const seq = ++this._mutSeq;
     const iso = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`;
     try {
       const response = await this._hass.fetchWithAuth(url, {
@@ -273,19 +278,19 @@ class TripCountPage extends HTMLElement {
         body: JSON.stringify({ date: iso }),
       });
       const payload = await response.json().catch(() => null);
-      if (seq !== this._seq) return; // superseded by a newer mutation/poll
+      if (seq !== this._mutSeq) return; // superseded by a newer mutation
       if (!response.ok || !payload || !payload.ok) {
         const key = payload && payload.error_key;
         throw new Error((key && ERROR_TEXT[key]) || (payload && payload.error) || `HTTP ${response.status}`);
       }
-      this._seq += 1;
+      this._pollSeq += 1; // invalidate polls issued while the POST ran
       this._payload = payload; // response carries the refreshed payload
       this._toast = null;
       this._render();
     } catch (err) {
-      // Reachable via a fetchWithAuth rejection while a newer mutation or
-      // poll already bumped _seq: a stale error must not render either.
-      if (seq !== this._seq) return;
+      // Reachable via a fetchWithAuth rejection while a newer mutation
+      // already bumped _mutSeq: a stale error must not render either.
+      if (seq !== this._mutSeq) return;
       this._toast = { text: (err && err.message) || String(err), ok: false };
       this._render();
     }

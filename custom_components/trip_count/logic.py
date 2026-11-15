@@ -16,7 +16,7 @@ from datetime import date, datetime, time, timedelta, tzinfo
 
 _LOGGER = logging.getLogger(__name__)
 
-# Storage keys. Single source of truth; const.py re-exports these.
+# Storage keys. Single source of truth.
 DATA_TRIPS = "trips"
 TRIP_START = "start"
 TRIP_END = "end"
@@ -201,15 +201,27 @@ def normalize_trips(data: dict, now: datetime) -> bool:
                 last[TRIP_END] = trip[TRIP_END]
             continue
         if clamped_to_now and start == last_end == now:
-            # R2 #5 collapse: two starts inside the tolerance are both
-            # clamped to now, so their segments become identical zero-length
-            # [now, now] entries; without this merge the trip count silently
-            # grew by one per clamped duplicate (days stayed correct via
-            # date dedup, trips_per_year did not). Real back-to-back
-            # segments (back home and out again) are never clamped and
-            # keep counting as two trips — the pre-existing contract.
+            # R2 #5 collapse, narrowed (trip-viz-124 R3 #2): only CLOSED
+            # zero-length segments deduplicate — two clamped starts both
+            # became identical [now, now] entries and the trip count
+            # silently grew by one per duplicate. An OPEN clamped tail is
+            # the live trip instead: it merges into the previous segment
+            # by reopening its end (keeping "away"); the old unconditional
+            # drop deleted the current trip and changed=True wrote the
+            # loss back to .storage — irreversible (F-508 family). Real
+            # back-to-back segments (back home and out again) are never
+            # clamped and keep counting as two trips — the pre-existing
+            # contract.
+            if end is None and last[TRIP_END] is not None:
+                last[TRIP_END] = None
+                _LOGGER.warning(
+                    "trip_count: merging open clamped-to-now segment at %s "
+                    "into the previous segment (clock rollback)",
+                    trip[TRIP_START],
+                )
+                continue
             _LOGGER.warning(
-                "trip_count: collapsing duplicate clamped-to-now segment at %s",
+                "trip_count: collapsing duplicate closed clamped-to-now segment at %s",
                 trip[TRIP_START],
             )
             continue

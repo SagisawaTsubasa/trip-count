@@ -543,3 +543,34 @@ def test_normalize_collapses_clamped_duplicates(caplog):
         rec.levelno == logging.WARNING and "collapsing duplicate" in rec.message
         for rec in caplog.records
     )
+
+
+def test_normalize_merges_open_clamped_tail(caplog):
+    """An OPEN clamped tail merges into the previous segment, never drops.
+
+    Nail for trip-viz-124 R3 #2: the R2 #5 collapse branch fired on any
+    clamped-to-now start == last_end == now, including the LIVE open
+    segment. Under a clock rollback (the exact 24h-tolerance scenario the
+    tolerance exists for) the only open trip was silently deleted and
+    changed=True wrote the loss back to .storage — irreversible (F-508
+    family). The open tail must reopen the previous segment's end
+    instead; only closed zero-length duplicates collapse.
+    """
+    now = dt(2026, 8, 31, 8)
+    data = {
+        DATA_TRIPS: [
+            seg(dt(2026, 8, 31, 7), dt(2026, 8, 31, 9)),
+            seg(dt(2026, 8, 31, 9, 30)),
+        ]
+    }
+    with caplog.at_level(logging.WARNING):
+        assert normalize_trips(data, now) is True
+    trips = data[DATA_TRIPS]
+    assert len(trips) == 1
+    assert trips[0][TRIP_START] == dt(2026, 8, 31, 7).isoformat()
+    assert trips[0][TRIP_END] is None
+    assert open_trip(data) is not None
+    assert any(
+        rec.levelno == logging.WARNING and "merging open" in rec.message
+        for rec in caplog.records
+    )
