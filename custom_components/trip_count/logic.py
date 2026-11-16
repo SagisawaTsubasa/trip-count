@@ -286,10 +286,12 @@ def _trip_judged_days(trip: dict, now: datetime, judge_hour: int) -> set[date]:
 
     The decision point is ``judge_hour``:00 local wall clock in the
     timezone of ``now`` (the configured HA zone — the same mechanism as
-    _day_bounds, so a DST transition never shifts it). A point strictly
-    inside the segment (start < point < end) marks its own calendar day
-    as one business day: a same-day round trip covers no point (a plain
-    outing), while every overnight segment crosses at least one.
+    _day_bounds, so a DST transition never shifts it). A point in the
+    segment's half-open range [start, end) marks its own calendar day as
+    one business day: a same-day round trip covers no point (a plain
+    outing), every overnight segment crosses at least one, and a start
+    landing exactly on the point claims it (judge_hour=0: an all-day
+    backfill segment is one business day — user ruling 2026-11-16).
     """
     bounds = _segment_bounds(trip, now)
     if bounds is None:
@@ -301,7 +303,7 @@ def _trip_judged_days(trip: dict, now: datetime, judge_hour: int) -> set[date]:
         point = datetime.combine(day, time(judge_hour), tzinfo=now.tzinfo)
         if point >= end:
             break
-        if point > start:
+        if point >= start:
             days.add(day)
         day += timedelta(days=1)
     return days
@@ -320,11 +322,6 @@ def hours_by_day(data: dict, now: datetime) -> dict[date, float]:
     reuse the _day_bounds DST mechanism (the timezone of ``now``, never
     the offsets stored inside segments), so a transition day legitimately
     sums to 25/23 real hours. Values are rounded to 2 decimals.
-
-    shortcut: judge_hour=0 makes an all-day backfill segment
-    ([00:00, 23:59:59.999999]) claim no business day (its 00:00 point
-    equals the segment start); upgrade if a 0:00 judge point is ever
-    actually configured.
     """
     seconds: dict[date, float] = {}
     for trip in data.get(DATA_TRIPS, []):
