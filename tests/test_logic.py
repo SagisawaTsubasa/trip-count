@@ -376,7 +376,7 @@ def test_normalize_clamps_near_future_start_closed():
     assert len(trips) == 1
     assert trips[0][TRIP_START] == now.isoformat()
     assert trips[0][TRIP_END] == now.isoformat()
-    # Zero-length [now, now]: no point strictly inside, no business day.
+    # Zero-length [now, now]: no point in [start, end), no business day.
     assert days_by_year(data, now, 4) == {}
 
 
@@ -646,18 +646,26 @@ def test_judge_hour_reconfiguration_changes_classification():
     assert days_by_year(overnight, now, 23) == {2026: 1}
 
 
-def test_judged_point_must_be_strictly_inside():
-    """Boundary nail: a point equal to start or end claims nothing.
+def test_judged_point_half_open_range():
+    """Boundary nail: the claimed range is [start, end) — three states.
 
-    (start, end) is open at both ends: departing at exactly 04:00:00 is
-    not yet a crossing, arriving exactly at 04:00:00 is not a night out
-    (nanosecond-level boundary; chosen for the cleanest rule).
+    1. A point equal to the segment START claims its day (user ruling
+       2026-11-16: the judge moment falling on the segment start is a
+       crossing). 2. A point equal to END still claims nothing (the
+       half-open storage representation is untouched). 3. judge_hour=0:
+       an all-day backfill segment (mark_day's [00:00, 23:59:59.999999]
+       shape) claims its own day — the 0:00 point equals the start.
     """
     now = dt(2026, 8, 21, 12)
     starts_at_point = {DATA_TRIPS: [seg(dt(2026, 8, 20, 4), dt(2026, 8, 21, 20))]}
-    assert days_by_year(starts_at_point, now, 4) == {2026: 1}  # 8/21 only
+    assert days_by_year(starts_at_point, now, 4) == {2026: 2}  # 8/20 + 8/21
     ends_at_point = {DATA_TRIPS: [seg(dt(2026, 8, 20, 2), dt(2026, 8, 21, 4))]}
     assert days_by_year(ends_at_point, now, 4) == {2026: 1}  # 8/20 only
+    all_day_backfill = {
+        DATA_TRIPS: [seg(dt(2026, 8, 20), dt(2026, 8, 20, 23, 59, 59, 999999))]
+    }
+    assert days_by_year(all_day_backfill, now, 0) == {2026: 1}
+    assert trip_count(all_day_backfill, now, 0) == 1
 
 
 def test_hours_by_day_merges_same_day_segments():
