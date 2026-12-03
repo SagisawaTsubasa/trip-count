@@ -13,9 +13,21 @@
  * stat anchor under the new toggle semantics (with the December
  * knockout pair), the continuous color-mix depth mapping (replaces the
  * four-tier levels, F-588), the week-band month detail (single weekday
- * header, real-time-proportion fills, knockout dates, no side axis)
- * and the dev server static mapping (/trip_count/panel.js,
- * /trip_count/www/trip-count-card.js -> HTTP 200).
+ * header, real-time-proportion fills, knockout dates, no side axis),
+ * the dev server static mapping (/trip_count/panel.js,
+ * /trip_count/www/trip-count-card.js -> HTTP 200), the knockout
+ * threshold boundary nails (2023-05-10 3.6h cut vs 2023-05-11 3.4h
+ * ink) and the exact-equality heat asserts (R1 #7).
+ *
+ * Boundary nails & mutation checklist (TRIP-BLUCIAN-131 R1-fix): the
+ * 2023 pair pins BOTH knockout constants — M1 (MIN_COVER 1.0->0.6)
+ * turns the 3.4h day red, M2/M3 (BAND_H 3.5->2.0/4.0) turn one of the
+ * pair red; M4 a heatMix template typo turns the six exact heat
+ * asserts red; M5 a wrong card year turns the F-644 equal red
+ * (card-dom); M6 the confirm branch disabled turns the armed-undo
+ * block red; M7 old stat labels turn the label deepEqual red; M8 the
+ * bad-segment warn removed turns that block red; M9 the _viewMonth
+ * reset removed turns the year-eviction block red.
  */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -143,15 +155,24 @@ function bandCell(el, year, month, day) {
     "drill-down starts collapsed",
   );
   // Heat cells: continuous color-mix depth (16h -> 70%, 12h -> 55%).
+  // Exact equality (R1 #7): the cssstyle readback is byte-for-byte the
+  // written string (probe-verified), so equality fails under a renamed
+  // function/variable or a swapped gradient type where a substring
+  // check would stay green.
   const aug20 = yearCell(el, 2026, 7, 20);
   assert.ok(aug20.classList.contains("on"), "8-20 marked");
-  assert.ok(
-    aug20.style.background.includes("70%"),
-    `16h -> 70% mix, got ${aug20.style.background}`,
+  assert.equal(
+    aug20.style.background,
+    "color-mix(in srgb, var(--primary-color, #03a9f4) 70%, var(--card-background-color, #fff))",
+    "16h -> 70% mix, exact string",
   );
   const aug26 = yearCell(el, 2026, 7, 26);
   assert.ok(aug26.classList.contains("on"), "8-26 marked");
-  assert.ok(aug26.style.background.includes("55%"), "12h -> 55% mix");
+  assert.equal(
+    aug26.style.background,
+    "color-mix(in srgb, var(--primary-color, #03a9f4) 55%, var(--card-background-color, #fff))",
+    "12h -> 55% mix, exact string",
+  );
   const aug25 = yearCell(el, 2026, 7, 25);
   assert.ok(!aug25.classList.contains("on"), "8-25 unmarked");
   assert.ok(aug25.classList.contains("past"), "8-25 clickable");
@@ -483,19 +504,35 @@ function bandCell(el, year, month, day) {
   // Depth = 10 + 90×min(h,24)/24: 2h -> 17.5%, 6h -> 32.5%.
   const mar5 = yearCell(el, 2024, 2, 5); // 2024-03-05, 2h
   assert.ok(mar5.classList.contains("on"), "2024-03-05 shaded");
-  assert.ok(mar5.style.background.includes("17.5%"), "2h -> 17.5% mix");
+  assert.equal(
+    mar5.style.background,
+    "color-mix(in srgb, var(--primary-color, #03a9f4) 17.5%, var(--card-background-color, #fff))",
+    "2h -> 17.5% mix, exact string",
+  );
   const jun10 = yearCell(el, 2024, 5, 10); // 2024-06-10, 6h
   assert.ok(jun10.classList.contains("on"), "2024-06-10 shaded");
-  assert.ok(jun10.style.background.includes("32.5%"), "6h -> 32.5% mix");
+  assert.equal(
+    jun10.style.background,
+    "color-mix(in srgb, var(--primary-color, #03a9f4) 32.5%, var(--card-background-color, #fff))",
+    "6h -> 32.5% mix, exact string",
+  );
   // The clamp endpoint hits on 2026 data: 10h -> 47.5%, 24h -> 100%.
   el._viewYear = 2026;
   el._viewMonth = 8; // September
   el._render();
   await tick();
   const sep1 = yearCell(el, 2026, 8, 1); // 10h
-  assert.ok(sep1.style.background.includes("47.5%"), "10h -> 47.5% mix");
+  assert.equal(
+    sep1.style.background,
+    "color-mix(in srgb, var(--primary-color, #03a9f4) 47.5%, var(--card-background-color, #fff))",
+    "10h -> 47.5% mix, exact string",
+  );
   const aug21 = yearCell(el, 2026, 7, 21); // 24h
-  assert.ok(aug21.style.background.includes("100%"), "24h -> 100% mix");
+  assert.equal(
+    aug21.style.background,
+    "color-mix(in srgb, var(--primary-color, #03a9f4) 100%, var(--card-background-color, #fff))",
+    "24h -> 100% mix, exact string",
+  );
   // The five stat labels carry the two-layer split (label order nail).
   const labels = [...el.shadowRoot.querySelectorAll(".stat .lbl")].map(
     (n) => n.textContent,
@@ -572,6 +609,37 @@ function bandCell(el, year, month, day) {
   assert.ok(
     aug21.querySelector(".bdate").classList.contains("cut"),
     "8/21 00:00 cover knocks the date out",
+  );
+  el.remove();
+}
+
+// -- knockout threshold boundary nails (R1 #2, R1-fix TB) ------------------
+// The fixture's 2023 pair pins BOTH knockout constants (every other case
+// only exercises the 0%/100% endpoints): 2023-05-10 (00:00-03:36, 3.6h)
+// fully covers the 0-3.5h band -> cut; 2023-05-11 (00:00-03:24, 3.4h)
+// leaves the last 0.1h uncovered -> ink. KNOCKOUT_MIN_COVER moving off
+// 1.0 turns 5-11 red (M1); BAND_H below 3.4h turns 5-11 red (M2) and
+// above 3.6h turns 5-10 red (M3).
+{
+  const mock = createMockHass({ trips: fixtureTrips(), now: NOW });
+  const el = mountPanel(mock);
+  await until(
+    () => el.shadowRoot && el.shadowRoot.querySelector(".stats"),
+    "knockout stats",
+  );
+  el._viewYear = 2023;
+  el._viewMonth = 4; // May: the drill-down renders the band cells
+  el._render();
+  await tick();
+  const may10 = bandCell(el, 2023, 4, 10);
+  assert.ok(
+    may10.querySelector(".bdate").classList.contains("cut"),
+    "3.6h fully covers the 0-3.5h band -> cut",
+  );
+  const may11 = bandCell(el, 2023, 4, 11);
+  assert.ok(
+    !may11.querySelector(".bdate").classList.contains("cut"),
+    "3.4h leaves 0.1h of the band uncovered -> stays ink",
   );
   el.remove();
 }

@@ -14,9 +14,10 @@
  * natural weeks aligned 日→六 with a single weekday header row, one
  * 88px near-square cell per day holding a 24h vertical bar (00 top /
  * 24 bottom, inset 3px) filled by the segments' real-time proportion,
- * and the date as an in-cell knockout mask — when the segments cover
- * ≥60% of the top 0–3.5h band the numeral flips to the card
- * background color and stays readable on the colored bar (a segment
+ * and the date as an in-cell knockout mask — when the segments FULLY
+ * cover the top 0–3.5h band (band top ≈ the date glyph's ink bottom
+ * edge) the numeral flips to the card background color and stays
+ * readable on the colored bar, entirely on the fill (a segment
  * starting at 00:00 fully covers the band, so its date is knocked
  * out, never swallowed). Hover shows the bare hours count (`N 小时`).
  * Mutations (click a day cell) POST /api/trip_count/mark_day|undo_day
@@ -55,10 +56,14 @@ const ERROR_TEXT = {
 const DOW_NAMES = ["日", "一", "二", "三", "四", "五", "六"];
 
 // B lucian trip-count 定稿参数（计划书 §1.3/§1.4 速查）——一处可调。
+// 挖空判定 R1 修订 (2026-12-04, TRIP-BLUCIAN-131 [1])：MIN_COVER
+// 0.6→1.0。带顶 3.5h ≈ 日期字形墨迹底边，故「判定带全覆盖」⇔ 彩条
+// 已越过墨迹 ⇔ 白字全部落在彩条上；旧 60% 档会在 60%~满带区间翻转
+// .cut，白字下半压暖灰底（对比度 ≈1.2:1，近乎不可见）。
 const HEAT_BASE_PCT = 10; // 年历深浅起步 mix%（h=0 → 10%）
 const HEAT_SPAN_PCT = 90; // mix% 跨度（h=24 → 100%，无极连续）
-const KNOCKOUT_BAND_H = 3.5; // 挖空判定带：格顶 0–3.5h
-const KNOCKOUT_MIN_COVER = 0.6; // 带内覆盖率 ≥60% → 日期切卡片底色
+const KNOCKOUT_BAND_H = 3.5; // 挖空判定带：格顶 0–3.5h（≈字形墨迹底边）
+const KNOCKOUT_MIN_COVER = 1.0; // 判定带全覆盖 → 日期切卡片底色
 
 const STYLE = `
   :host { display: block; height: 100%; overflow-y: auto; }
@@ -159,8 +164,9 @@ const STYLE = `
     background: color-mix(in srgb, #b3a08e 25%, var(--card-background-color, #fff));
   }
   .bandfill { position: absolute; left: 0; right: 0; background: var(--primary-color, #03a9f4); }
-  /* 日期=格内挖空遮罩：判定带覆盖 ≥60% → 字切卡片底色（挖空），
-     否则墨色；0 点起段满带覆盖 → 挖空白字仍可读（不吞日期）。 */
+  /* 日期=格内挖空遮罩：判定带全覆盖 → 字切卡片底色（挖空），否则墨
+     色；0 点起段满带覆盖 → 挖空白字仍可读（不吞日期）。全覆盖判据
+     保证白字只落在彩条已越过字形墨迹底边的格子（R1 修订）。 */
   .bdate {
     position: absolute; top: 3px; left: 7px;
     font-size: 12px; font-weight: 700; line-height: 1.2;
@@ -281,11 +287,14 @@ class TripCountPage extends HTMLElement {
     return slices;
   }
 
-  // Knockout verdict: do the day's slices cover ≥ KNOCKOUT_MIN_COVER of
-  // the top 0–3.5h band (the zone the date label occupies)? A segment
-  // starting at 00:00 fully covers the band, so its date is knocked out
-  // to the card background and stays readable on the colored bar
-  // （「0 点起段不吞日期」由该规则自然成立）.
+  // Knockout verdict: do the day's slices FULLY cover the top 0–3.5h
+  // band that the date label occupies (KNOCKOUT_MIN_COVER = 1.0)? The
+  // band top sits at the numeral's ink bottom edge, so full coverage
+  // puts the knocked-out white numeral entirely on the colored bar; a
+  // segment starting at 00:00 fully covers the band
+  // （「0 点起段不吞日期」由该规则自然成立）. R1 修订 (2026-12-04): the
+  // old ≥60% threshold lit .cut inside the 60%–full window, where the
+  // numeral's lower half rested on the warm-gray track (≈1.2:1).
   _bandCovered(slices) {
     const band = KNOCKOUT_BAND_H / 24;
     let cover = 0;

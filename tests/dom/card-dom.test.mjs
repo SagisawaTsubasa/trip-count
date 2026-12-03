@@ -114,9 +114,10 @@ const head3 = await until(
   "2025 head",
 );
 assert.equal(head3.querySelector(".title").textContent, "2025 出差");
-assert.ok(
-  card2025.shadowRoot.querySelector(".big").textContent.includes("1 天 / 2025"),
-  "2025 big is 1 business day (F-568 discrimination)",
+assert.equal(
+  card2025.shadowRoot.querySelector(".big").textContent,
+  "1 天 / 2025",
+  "2025 big is exactly 1 business day (F-568/F-644)",
 );
 assert.equal(
   card2025.shadowRoot.querySelectorAll(".daycell.on").length,
