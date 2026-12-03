@@ -3,17 +3,38 @@
  *
  * Zero-build vanilla Web Component served from static/, mounted by the
  * FumihaHub shell as a page module. Data comes from
- * GET /api/trip_count/data (segments + server-derived stats); year-grid
- * cells render the server-derived away hours (payload.hours) as opacity
- * tiers; month-view 24h stripes are derived locally from the same
- * segment list.
- * Mutations (click a day cell) POST /api/trip_count/mark_day|undo_day and
- * re-render from the response payload — the server stays the single
+ * GET /api/trip_count/data (segments + server-derived stats). The year
+ * card is a F2 month-block calendar: 12 mini month calendars in a 4×3
+ * grid — position encodes the month (no captions), weekday letters sit
+ * only on the shared top row, and each 20px day cell shades the
+ * server-derived away hours (payload.hours) as a continuous color-mix
+ * depth (10 + 90×min(h,24)/24, opaque — no opacity tiers).
+ * Clicking a month block drills into the week-band month detail below
+ * the calendar (replaces the old always-on month view): rows are
+ * natural weeks aligned 日→六 with a single weekday header row, one
+ * 88px near-square cell per day holding a 24h vertical bar (00 top /
+ * 24 bottom, inset 3px) filled by the segments' real-time proportion,
+ * and the date as an in-cell knockout mask — when the segments cover
+ * ≥60% of the top 0–3.5h band the numeral flips to the card
+ * background color and stays readable on the colored bar (a segment
+ * starting at 00:00 fully covers the band, so its date is knocked
+ * out, never swallowed). Hover shows the bare hours count (`N 小时`).
+ * Mutations (click a day cell) POST /api/trip_count/mark_day|undo_day
+ * and re-render from the response payload — the server stays the single
  * judge (open-trip / future-day refusals come back as error keys).
  *
  * R1 lesson: this._payload is the single data source; every response
  * replaces it wholesale and triggers a full re-render, so no render path
  * can keep a stale copy alive.
+ *
+ * B lucian visual language (2026-12-04, 文羽面板 B 批期 1): outlined
+ * cards (16px radius / 1px 14% ink border / no shadow), pill badges
+ * (999px / weight 650), 26px/750 metric numerals with 12px labels, an
+ * equal-division stats grid (defect ④: no lone card on phone widths)
+ * and a continuous gradient legend (in-repo equivalent of the hub
+ * tokens.css cx-legend-grad class). The values live inline in this
+ * STYLE string — trip-count deliberately takes no tokens.css <link>,
+ * keeping the panel free of cross-integration asset dependencies.
  *
  * No hub tokens.css link (Stockroom/WHA shape), so :host{display:block}
  * is declared here per the hub registry display contract.
@@ -31,11 +52,13 @@ const ERROR_TEXT = {
   undo_day_in_open_trip: "该日期在正在进行的出差段内，请先按「回家」闭段再撤销。",
 };
 
-const MONTH_NAMES = [
-  "1月", "2月", "3月", "4月", "5月", "6月",
-  "7月", "8月", "9月", "10月", "11月", "12月",
-];
 const DOW_NAMES = ["日", "一", "二", "三", "四", "五", "六"];
+
+// B lucian trip-count 定稿参数（计划书 §1.3/§1.4 速查）——一处可调。
+const HEAT_BASE_PCT = 10; // 年历深浅起步 mix%（h=0 → 10%）
+const HEAT_SPAN_PCT = 90; // mix% 跨度（h=24 → 100%，无极连续）
+const KNOCKOUT_BAND_H = 3.5; // 挖空判定带：格顶 0–3.5h
+const KNOCKOUT_MIN_COVER = 0.6; // 带内覆盖率 ≥60% → 日期切卡片底色
 
 const STYLE = `
   :host { display: block; height: 100%; overflow-y: auto; }
@@ -48,83 +71,103 @@ const STYLE = `
     box-sizing: border-box;
   }
   .head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
-  .head h1 { font-size: 20px; margin: 0; font-weight: 600; }
+  .head h1 { font-size: 20px; margin: 0; font-weight: 650; }
+  /* B lucian pill badge: 999px 圆角 + 650 字重 */
   .badge {
-    font-size: 12px; padding: 2px 10px; border-radius: 10px;
+    font-size: 12px; padding: 2px 10px; border-radius: 999px; font-weight: 650;
     background: var(--primary-color, #03a9f4); color: #fff;
   }
   .badge.off { background: var(--disabled-text-color, #9e9e9e); }
-  .badge.clean {
-    background: var(--success-color, #43a047);
+  .badge.clean { background: var(--success-color, #43a047); }
+  /* 缺陷④修复：统计卡等分网格——桌面八百宽五等分、手机 390 三等分
+     （3+2，末行不再落单），替代 flex-wrap 的 2+2+1。 */
+  .stats {
+    display: grid; gap: 12px; margin-bottom: 16px;
+    grid-template-columns: repeat(auto-fit, minmax(104px, 1fr));
   }
-  .stats { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
-  .stat {
+  /* B lucian outlined card: 16px 圆角 / 1px 14% 墨色描边 / 无阴影 */
+  .stat, .card {
     background: var(--card-background-color, #fff);
-    border-radius: 12px; padding: 10px 18px; min-width: 110px;
-    box-shadow: var(--shadow-2dp, 0 2px 2px rgba(0,0,0,.14));
+    border: 1px solid color-mix(in srgb, var(--primary-text-color, #212121) 14%, transparent);
+    border-radius: 16px;
   }
-  .stat .num { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .stat { padding: 10px 14px; }
+  .stat .num { font-size: 26px; font-weight: 750; font-variant-numeric: tabular-nums; }
   .stat .num small { font-size: 13px; font-weight: 400; }
   .stat .lbl { font-size: 12px; color: var(--secondary-text-color, #727272); }
-  .card {
-    background: var(--card-background-color, #fff);
-    border-radius: 12px;
-    padding: 16px 20px;
-    margin-bottom: 16px;
-    box-shadow: var(--shadow-2dp, 0 2px 2px rgba(0,0,0,.14));
-  }
+  .card { padding: 14px 16px; margin-bottom: 14px; }
   .yearnav { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
   .yearnav button {
-    border: none; background: var(--secondary-background-color, #e5e5e5);
+    border: 1px solid color-mix(in srgb, var(--primary-text-color, #212121) 14%, transparent);
+    background: var(--card-background-color, #fff);
     color: var(--primary-text-color, #212121);
     border-radius: 8px; font-size: 16px; padding: 2px 12px; cursor: pointer;
   }
-  .yearnav .yr { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .yearnav .yr { font-size: 18px; font-weight: 650; font-variant-numeric: tabular-nums; }
   .yearnav button:disabled { opacity: 0.4; cursor: default; }
   .yearnav .hint { font-size: 12px; color: var(--secondary-text-color, #727272); }
-  .yeargrid { display: flex; gap: 3px; }
-  .monthcol { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
-  .monthcol .mhead {
-    font-size: 11px; text-align: center; color: var(--secondary-text-color, #727272);
-    cursor: pointer; padding: 1px 0; border-radius: 4px;
+  /* F2 年历：4×3 迷你月历，位置即月份（无月标），星期字母只首页首行。 */
+  .yeargrid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px 12px; }
+  .yc-dow { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+  .yc-dow .dowslot {
+    display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px;
+    text-align: center; font-size: 10px; color: var(--secondary-text-color, #727272);
   }
-  .monthcol .mhead:hover { background: var(--secondary-background-color, #e5e5e5); }
-  .monthcol.selected .mhead { color: var(--primary-color, #03a9f4); font-weight: 600; }
+  .monthblock {
+    display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px;
+    padding: 3px; border-radius: 8px; cursor: pointer; align-content: start;
+  }
+  .monthblock:hover {
+    background: color-mix(in srgb, var(--primary-color, #03a9f4) 7%, transparent);
+  }
+  .monthblock.selected { outline: 2px solid var(--primary-color, #03a9f4); }
+  /* 年历格 20px 高 / 5px 圆角；空格=暖灰实色（不透明）；有数格=连续
+     color-mix 深浅（inline style，JS 侧 heatMix 计算），不再分层透明度。 */
   .daycell {
-    height: 12px; border-radius: 2px; background: var(--divider-color, #e0e0e0);
-    opacity: 0.45; cursor: default;
+    height: 20px; border-radius: 5px;
+    background: color-mix(in srgb, #b3a08e 25%, var(--card-background-color, #fff));
   }
-  .daycell.past { opacity: 1; cursor: pointer; }
+  .daycell.pad { visibility: hidden; }
+  .daycell.past { cursor: pointer; }
   .daycell.past:hover { outline: 2px solid var(--primary-color, #03a9f4); }
-  .daycell.on { background: var(--primary-color, #03a9f4); }
-  /* Away-hours heat tiers (two-layer model). The three-class selector
-     outranks .past/.daycell so the tier opacity always wins. */
-  .daycell.on.lvl1 { opacity: 0.35; }
-  .daycell.on.lvl2 { opacity: 0.55; }
-  .daycell.on.lvl3 { opacity: 0.78; }
-  .daycell.on.lvl4 { opacity: 1; }
   .daycell.today { outline: 2px solid var(--accent-color, #ff9800); }
+  /* 渐变图例（cx-legend-grad 形制的仓内等效实现）。 */
   .legend {
-    display: flex; gap: 14px; margin-top: 10px; font-size: 12px;
-    color: var(--secondary-text-color, #727272); align-items: center; flex-wrap: wrap;
+    display: flex; align-items: center; gap: 8px; margin-top: 12px;
+    font-size: 11px; color: var(--secondary-text-color, #727272);
   }
-  .legend .sw { display: inline-block; width: 11px; height: 11px; border-radius: 3px; margin-right: 4px; vertical-align: -1px; }
-  .monthview .mvhead { font-size: 15px; font-weight: 600; margin-bottom: 8px; }
-  .dayrow { display: flex; align-items: center; gap: 8px; padding: 2px 0; }
-  .dayrow .dlabel {
-    width: 92px; flex: none; font-size: 12px;
-    color: var(--secondary-text-color, #727272); font-variant-numeric: tabular-nums;
+  .legend .grad {
+    flex: 1; height: 8px; border-radius: 4px;
+    background: linear-gradient(90deg,
+      color-mix(in srgb, var(--primary-color, #03a9f4) 10%, var(--card-background-color, #fff)),
+      var(--primary-color, #03a9f4));
   }
-  .dayrow .dlabel .on-day { color: var(--primary-text-color, #212121); font-weight: 600; }
-  .hours { display: flex; gap: 2px; flex: 1; }
-  .hourcell {
-    flex: 1; height: 14px; border-radius: 2px;
-    background: var(--divider-color, #e0e0e0); opacity: 0.45;
+  .legend .sw { display: inline-block; width: 11px; height: 11px; border-radius: 3px; flex: none; }
+  .legend .sw.today { background: transparent; border: 2px solid var(--accent-color, #ff9800); }
+  .monthview .mvhead { font-size: 15px; font-weight: 650; margin-bottom: 8px; }
+  /* 月详情周带：行=自然周（列对齐日→六），星期表头仅顶部一行，无侧轴。 */
+  .mvgrid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; }
+  .mvgrid .dow {
+    text-align: center; font-size: 10px; padding-bottom: 2px;
+    color: var(--secondary-text-color, #727272);
   }
-  .hourcell.now { opacity: 1; }
-  .hourcell.on { background: var(--primary-color, #03a9f4); opacity: 1; }
-  .houraxis { display: flex; gap: 2px; margin-left: 100px; margin-top: 2px; }
-  .houraxis span { flex: 1; text-align: center; font-size: 10px; color: var(--secondary-text-color, #727272); }
+  .bandcell { position: relative; height: 88px; border-radius: 7px; background: var(--card-background-color, #fff); }
+  .bandcell.pad { visibility: hidden; }
+  /* 24h 竖条：inset 3px / radius 3px，00 上 24 下，段按真实时间比例填。 */
+  .bandtrack {
+    position: absolute; inset: 3px; border-radius: 3px; overflow: hidden;
+    background: color-mix(in srgb, #b3a08e 25%, var(--card-background-color, #fff));
+  }
+  .bandfill { position: absolute; left: 0; right: 0; background: var(--primary-color, #03a9f4); }
+  /* 日期=格内挖空遮罩：判定带覆盖 ≥60% → 字切卡片底色（挖空），
+     否则墨色；0 点起段满带覆盖 → 挖空白字仍可读（不吞日期）。 */
+  .bdate {
+    position: absolute; top: 3px; left: 7px;
+    font-size: 12px; font-weight: 700; line-height: 1.2;
+    font-variant-numeric: tabular-nums;
+    color: var(--primary-text-color, #212121);
+  }
+  .bdate.cut { color: var(--card-background-color, #fff); }
   .toast {
     position: sticky; bottom: 8px; margin-top: 8px; padding: 8px 14px;
     border-radius: 8px; font-size: 13px; color: #fff;
@@ -151,12 +194,12 @@ function isoOf(d) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
-// Away-hours opacity tier; thresholds in hours (heat shading).
-function hourLevel(hours) {
-  if (hours >= 12) return "lvl4";
-  if (hours >= 8) return "lvl3";
-  if (hours >= 4) return "lvl2";
-  return "lvl1";
+// Away-hours depth as a continuous color-mix percentage: mix% =
+// HEAT_BASE_PCT + HEAT_SPAN_PCT×min(h,24)/24, rounded to 0.1% (finer
+// steps are invisible at 20px cells). Replaces the old opacity tiers.
+function heatMix(hours) {
+  const h = Math.min(Math.max(hours, 0), 24);
+  return Math.round((HEAT_BASE_PCT + (HEAT_SPAN_PCT * h) / 24) * 10) / 10;
 }
 
 class TripCountPage extends HTMLElement {
@@ -168,7 +211,7 @@ class TripCountPage extends HTMLElement {
     this._pollSeq = 0; // GET generation (invalidated by settled mutations)
     this._mutSeq = 0; // POST generation (orders rapid clicks)
     this._viewYear = null; // selected year in the year nav
-    this._viewMonth = null; // selected month index for the month view
+    this._viewMonth = null; // expanded drill-down month; null = collapsed
     this._toast = null; // {text, ok}
     this._root = this.attachShadow({ mode: "open" });
   }
@@ -216,16 +259,42 @@ class TripCountPage extends HTMLElement {
     return segs;
   }
 
-  _hourCovered(segs, day, hour, now) {
-    const hStart = new Date(day.getFullYear(), day.getMonth(), day.getDate(), hour, 0, 0, 0);
-    const hEnd = new Date(hStart.getTime() + 3600 * 1000);
+  // Per-day segment slices as day fractions {top, height} for the
+  // week-band bars (real-time proportion; open segments end at "now").
+  _daySlices(segs, day, now) {
+    const DAY_MS = 24 * 3600 * 1000;
+    const dayStart = new Date(
+      day.getFullYear(),
+      day.getMonth(),
+      day.getDate()
+    ).getTime();
+    const dayEnd = dayStart + DAY_MS;
     const nowMs = now.getTime();
+    const slices = [];
     for (const seg of segs) {
-      const s = seg.start.getTime();
-      const e = seg.end ? seg.end.getTime() : nowMs;
-      if (s < hEnd && e > hStart) return true;
+      const s = Math.max(seg.start.getTime(), dayStart);
+      const e = Math.min(seg.end ? seg.end.getTime() : nowMs, dayEnd);
+      if (e > s) {
+        slices.push({ top: (s - dayStart) / DAY_MS, height: (e - s) / DAY_MS });
+      }
     }
-    return false;
+    return slices;
+  }
+
+  // Knockout verdict: do the day's slices cover ≥ KNOCKOUT_MIN_COVER of
+  // the top 0–3.5h band (the zone the date label occupies)? A segment
+  // starting at 00:00 fully covers the band, so its date is knocked out
+  // to the card background and stays readable on the colored bar
+  // （「0 点起段不吞日期」由该规则自然成立）.
+  _bandCovered(slices) {
+    const band = KNOCKOUT_BAND_H / 24;
+    let cover = 0;
+    for (const slice of slices) {
+      const lo = Math.max(slice.top, 0);
+      const hi = Math.min(slice.top + slice.height, band);
+      if (hi > lo) cover += hi - lo;
+    }
+    return cover >= band * KNOCKOUT_MIN_COVER;
   }
 
   _yearsAvailable(now) {
@@ -334,12 +403,15 @@ class TripCountPage extends HTMLElement {
     const idx = years.indexOf(this._viewYear);
     const next = Math.min(Math.max(idx + delta, 0), years.length - 1);
     this._viewYear = years[next];
-    this._viewMonth = this._viewYear === now.getFullYear() ? now.getMonth() : 0;
+    this._viewMonth = null; // year switch collapses the drill-down
     this._render();
   }
 
+  // Toggle the month drill-down (null = collapsed year-only view). While
+  // collapsed, the month stat anchors to the payload-now month — always
+  // real data of _viewYear (F-569 semantics kept).
   _selectMonth(month) {
-    this._viewMonth = month;
+    this._viewMonth = this._viewMonth === month ? null : month;
     this._render();
   }
 
@@ -355,12 +427,13 @@ class TripCountPage extends HTMLElement {
     const now = new Date(this._payload.now);
     if (this._viewYear === null || !this._yearsAvailable(now).includes(this._viewYear)) {
       this._viewYear = now.getFullYear();
-      this._viewMonth = now.getMonth();
     }
     wrap.append(this._renderHead(now));
-    wrap.append(this._renderStats());
+    wrap.append(this._renderStats(now));
     wrap.append(this._renderYearGrid(now));
-    wrap.append(this._renderMonthView(now));
+    if (this._viewMonth !== null) {
+      wrap.append(this._renderMonthView(now));
+    }
     if (this._toast) {
       wrap.append(el("div", "toast" + (this._toast.ok ? " ok" : ""), this._toast.text));
     }
@@ -382,14 +455,16 @@ class TripCountPage extends HTMLElement {
     return head;
   }
 
-  _renderStats() {
+  _renderStats(now) {
     const stats = el("div", "stats");
     const year = this._viewYear;
     const months = this._payload.months[String(year)] || {};
-    // F-569: the month stat follows the SELECTED month of the year nav,
-    // so any year shows real data — the old current-year gate made it
-    // render a hardcoded 0 for every other year.
-    const monthTotal = months[this._viewMonth + 1] || 0;
+    // F-569: the month stat follows the expanded drill-down month; while
+    // collapsed it anchors to the payload-now month, so any year shows
+    // real data — the old current-year gate made it render a hardcoded 0
+    // for every other year.
+    const anchorMonth = this._viewMonth === null ? now.getMonth() : this._viewMonth;
+    const monthTotal = months[anchorMonth + 1] || 0;
     const items = [
       // Away-hours group (ALL segments) — the two-layer split.
       [
@@ -400,7 +475,7 @@ class TripCountPage extends HTMLElement {
       [`${year} 年出差天数`, (this._payload.years[year] || 0) + " <small>天</small>"],
       [`${year} 年出差次数`, (this._payload.trips_per_year[year] || 0) + " <small>次</small>"],
       ["最长单次", (this._payload.longest ? this._payload.longest.days : 0) + " <small>天</small>"],
-      [`${this._viewMonth + 1} 月出差天数`, monthTotal + " <small>天</small>"],
+      [`${anchorMonth + 1} 月出差天数`, monthTotal + " <small>天</small>"],
     ];
     for (const [label, value] of items) {
       const stat = el("div", "stat");
@@ -422,32 +497,48 @@ class TripCountPage extends HTMLElement {
     const next = el("button", null, "›");
     next.addEventListener("click", () => this._shiftYear(1));
     nav.append(prev, el("span", "yr", String(this._viewYear)), next);
-    nav.append(el("span", "hint", "点日期格补录/撤销；点月份看逐日 24 小时"));
+    nav.append(el("span", "hint", "点月块展开逐日 24 小时；点日期格补录/撤销"));
     if (years.indexOf(this._viewYear) === 0) prev.disabled = true;
     if (years.indexOf(this._viewYear) === years.length - 1) next.disabled = true;
     card.append(nav);
 
+    // F2 month-block calendar: 12 mini month calendars in a 4×3 grid;
+    // position = month (no captions), weekday letters only on the
+    // shared top row (same 4×7 layout as the blocks, so columns align).
+    const dowRow = el("div", "yc-dow");
+    for (let slot = 0; slot < 4; slot++) {
+      const letters = el("div", "dowslot");
+      for (const name of DOW_NAMES) letters.append(el("span", null, name));
+      dowRow.append(letters);
+    }
     const grid = el("div", "yeargrid");
+    grid.append(dowRow);
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     for (let m = 0; m < 12; m++) {
-      const col = el("div", "monthcol" + (this._viewMonth === m ? " selected" : ""));
-      const mhead = el("div", "mhead", MONTH_NAMES[m]);
-      mhead.addEventListener("click", () => this._selectMonth(m));
-      col.append(mhead);
-      for (let d = 1; d <= 31; d++) {
+      const block = el(
+        "div",
+        "monthblock" + (this._viewMonth === m ? " selected" : ""),
+      );
+      // Block click selects/toggles the drill-down. A click bubbling
+      // from a day cell only OPENS the month — toggling there would
+      // close it mid-mutation; clicking a day in the open month keeps
+      // it open (the toggle stays on the block's own surface).
+      block.addEventListener("click", (ev) => {
+        const hitDay = !!(ev.target && ev.target.closest(".daycell"));
+        if (this._viewMonth !== m || !hitDay) this._selectMonth(m);
+      });
+      const firstDow = new Date(this._viewYear, m, 1).getDay();
+      const daysInMonth = new Date(this._viewYear, m + 1, 0).getDate();
+      for (let i = 0; i < firstDow; i++) {
+        block.append(el("div", "daycell pad"));
+      }
+      for (let d = 1; d <= daysInMonth; d++) {
         const day = new Date(this._viewYear, m, d);
-        if (day.getMonth() !== m) {
-          // Placeholder keeps all columns equally tall for months < 31 days.
-          const pad = el("div", "daycell");
-          pad.style.visibility = "hidden";
-          col.append(pad);
-          continue;
-        }
         const cell = el("div", "daycell");
         const away = hoursMap[isoOf(day)] || 0;
         if (away > 0) {
           cell.classList.add("on");
-          cell.classList.add(hourLevel(away));
+          cell.style.background = `color-mix(in srgb, var(--primary-color, #03a9f4) ${heatMix(away)}%, var(--card-background-color, #fff))`;
         }
         if (day.getTime() === today.getTime()) cell.classList.add("today");
         if (day <= today) {
@@ -457,26 +548,18 @@ class TripCountPage extends HTMLElement {
             (away ? ` · 离家 ${away} 小时（点击撤销）` : " · 补录为离家天");
           cell.addEventListener("click", () => this._toggleDay(day));
         }
-        col.append(cell);
+        block.append(cell);
       }
-      grid.append(col);
+      grid.append(block);
     }
     card.append(grid);
 
     const legend = el("div", "legend");
     legend.append(el("span", null, "离家小时"));
-    for (const opacity of [0.35, 0.55, 0.78, 1]) {
-      const sw = el("span", "sw");
-      sw.style.background = "var(--primary-color, #03a9f4)";
-      sw.style.opacity = String(opacity);
-      legend.append(sw);
-    }
+    legend.append(el("span", "grad"));
     legend.append(el("span", null, "少 → 多"));
-    const todayLegend = el("span");
-    todayLegend.append(el("span", "sw"));
-    todayLegend.firstChild.style.outline = "2px solid var(--accent-color, #ff9800)";
-    todayLegend.append("今天");
-    legend.append(todayLegend);
+    legend.append(el("span", "sw today"));
+    legend.append(el("span", null, "今天"));
     card.append(legend);
     return card;
   }
@@ -486,35 +569,38 @@ class TripCountPage extends HTMLElement {
     const segs = this._parseSegments();
     const year = this._viewYear;
     const month = this._viewMonth;
-    card.append(el("div", "mvhead", `${year} 年 ${MONTH_NAMES[month]} · 逐日 24 小时`));
-    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    const nowHour = now.getHours();
+    card.append(el("div", "mvhead", `${year} 年 ${month + 1} 月 · 每格 24 小时`));
+    const hoursMap = this._payload.hours || {};
+    // Week-band grid: rows are natural weeks (columns 日→六), the
+    // weekday header is the detail's single top row, no side axis.
+    const grid = el("div", "mvgrid");
+    for (const name of DOW_NAMES) grid.append(el("span", "dow", name));
+    const firstDow = new Date(year, month, 1).getDay();
     const daysInMonth = new Date(year, month + 1, 0).getDate();
+    for (let i = 0; i < firstDow; i++) {
+      grid.append(el("div", "bandcell pad"));
+    }
     for (let d = 1; d <= daysInMonth; d++) {
       const day = new Date(year, month, d);
-      const row = el("div", "dayrow");
-      const label = el("div", "dlabel");
-      label.append(`${String(d).padStart(2, "0")} 周${DOW_NAMES[day.getDay()]}`);
-      const away = (this._payload.hours || {})[isoOf(day)] || 0;
-      if (away > 0) label.append(el("span", "on-day", ` 离家 ${away} 小时`));
-      row.append(label);
-      const hours = el("div", "hours");
-      const isToday = day.getTime() === today.getTime();
-      const isFuture = day > today;
-      for (let h = 0; h < 24; h++) {
-        const cell = el("div", "hourcell");
-        if (!isFuture && this._hourCovered(segs, day, h, now)) cell.classList.add("on");
-        if (isToday && h === nowHour) cell.classList.add("now");
-        hours.append(cell);
+      const away = hoursMap[isoOf(day)] || 0;
+      const slices = this._daySlices(segs, day, now);
+      const box = el("div", "bandcell");
+      const track = el("div", "bandtrack");
+      for (const slice of slices) {
+        const fill = el("div", "bandfill");
+        fill.style.top = `${Math.round(slice.top * 10000) / 100}%`;
+        fill.style.height = `${Math.round(slice.height * 10000) / 100}%`;
+        track.append(fill);
       }
-      row.append(hours);
-      card.append(row);
+      box.append(track);
+      const label = el("div", "bdate", String(d));
+      if (this._bandCovered(slices)) label.classList.add("cut");
+      box.append(label);
+      // Hover hint: the bare hours count, no 「离家」 wording (决策 4).
+      box.title = `${away} 小时`;
+      grid.append(box);
     }
-    const axis = el("div", "houraxis");
-    for (const h of [0, 4, 8, 12, 16, 20, 23]) {
-      axis.append(el("span", null, String(h).padStart(2, "0")));
-    }
-    card.append(axis);
+    card.append(grid);
     return card;
   }
 }
