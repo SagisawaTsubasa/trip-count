@@ -68,6 +68,14 @@ TRIPS = [
     {"start": "2024-03-05T10:00:00+08:00", "end": "2024-03-05T12:00:00+08:00"},
     {"start": "2024-06-10T09:00:00+08:00", "end": "2024-06-10T15:00:00+08:00"},
     {"start": "2024-09-15T08:00:00+08:00", "end": "2024-09-15T08:20:00+08:00"},
+    # 2023: knockout-threshold boundary pair (TRIP-BLUCIAN-131 R1 [2]/TB).
+    # 3.6h fully covers the 0-3.5h band (cut), 3.4h leaves the last 0.1h
+    # uncovered (no cut) at KNOCKOUT_MIN_COVER=1.0. Neither crosses the
+    # 04:00 judge point, so the business stats stay untouched — hours
+    # gains the two days, years_hours gains 2023: 7.0, and marked_days
+    # (ALL-segment day coverage, iter_marked_dates) gains the two dates.
+    {"start": "2023-05-10T00:00:00+08:00", "end": "2023-05-10T03:36:00+08:00"},
+    {"start": "2023-05-11T00:00:00+08:00", "end": "2023-05-11T03:24:00+08:00"},
 ]
 
 
