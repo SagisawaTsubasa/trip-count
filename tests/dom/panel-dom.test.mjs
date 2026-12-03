@@ -1,14 +1,21 @@
 /**
- * DOM regression for the trip_count panel (trip-viz-124 R1 #7).
+ * DOM regression for the trip_count panel (trip-viz-124 R1 #7; rewritten
+ * for the B lucian 期 1 structure, 文羽面板 B 批 TRIP-BLUCIAN-131).
  *
  * Runs the production static/panel.js in jsdom against the shared mock
  * REST API (dev/mock-trip-api.mjs) with the committed fixture segments
  * (tests/fixtures/marked-days.json). Covers: initial load (stats, open
- * badge, marked cells), the mark -> undo cell round trip, the error_key
- * -> zh toast mapping, the refresh-success toast clear (R1 #4), the
- * _mutate sequence invalidation nail (R1 #2) and the dev server static
- * mapping (/trip_count/panel.js, /trip_count/www/trip-count-card.js ->
- * HTTP 200).
+ * badge, F2 month-block calendar with continuous heat depths and a
+ * collapsed drill-down), the mark -> undo cell round trip (the bubbled
+ * click opens the month drill-down), the error_key -> zh toast mapping,
+ * the refresh-success toast clear (R1 #4), the _mutate sequence
+ * invalidation nails (R1 #2 / R2 #4 / R3 #4 / F-570), the F-569 month
+ * stat anchor under the new toggle semantics (with the December
+ * knockout pair), the continuous color-mix depth mapping (replaces the
+ * four-tier levels, F-588), the week-band month detail (single weekday
+ * header, real-time-proportion fills, knockout dates, no side axis)
+ * and the dev server static mapping (/trip_count/panel.js,
+ * /trip_count/www/trip-count-card.js -> HTTP 200).
  */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -70,6 +77,23 @@ function statNum(el, index) {
   return el.shadowRoot.querySelectorAll(".stat .num")[index].textContent;
 }
 
+// Day cell in the F2 mini month calendar: the block's children are the
+// leading pads + day cells in CSS-grid row-major order, so day d sits
+// at index firstDow + d - 1.
+function yearCell(el, year, month, day) {
+  const block = el.shadowRoot.querySelectorAll(".monthblock")[month];
+  const firstDow = new Date(year, month, 1).getDay();
+  return block.children[firstDow + day - 1];
+}
+
+// Day box in the week-band month detail: the 7 weekday headers come
+// first, then leading pads + day boxes in row-major order.
+function bandCell(el, year, month, day) {
+  const grid = el.shadowRoot.querySelector(".monthview .mvgrid");
+  const firstDow = new Date(year, month, 1).getDay();
+  return grid.children[7 + firstDow + day - 1];
+}
+
 // -- initial load -------------------------------------------------------
 {
   const el = mountPanel(createMockHass({ trips: fixtureTrips(), now: NOW }));
@@ -89,44 +113,80 @@ function statNum(el, index) {
   assert.equal(nums[1].textContent, "11 天", "year days");
   assert.equal(nums[2].textContent, "2 次", "year trips");
   assert.equal(nums[3].textContent, "4 天", "longest");
-  // The selected month follows the runner-local month of payload.now
-  // (panel initializes _viewMonth from it), so derive the expectation
-  // from the same source instead of hard-coding a zone (F-618).
+  // The month stat anchors to the runner-local month of payload.now
+  // while the drill-down is collapsed, so derive the expectation from
+  // the same source instead of hard-coding a zone (F-618).
   const localMonth = new Date(NOW).getMonth() + 1;
   assert.equal(
     nums[4].textContent,
     `${fixture.months["2026"][localMonth] ?? 0} 天`,
     "month days",
   );
-  const dayCell = (m, d) => el.shadowRoot.querySelectorAll(".monthcol")[m].children[d];
-  assert.ok(dayCell(7, 20).classList.contains("on"), "8-20 marked");
-  assert.ok(!dayCell(7, 25).classList.contains("on"), "8-25 unmarked");
-  assert.ok(dayCell(7, 25).classList.contains("past"), "8-25 clickable");
-  assert.ok(dayCell(7, 26).classList.contains("on"), "8-26 marked");
+  // F2 calendar shape: 12 mini month blocks with no captions, a single
+  // shared weekday letter row, and a collapsed drill-down.
+  const blocks = el.shadowRoot.querySelectorAll(".monthblock");
+  assert.equal(blocks.length, 12, "4×3 month blocks");
+  for (const block of blocks) {
+    assert.equal(block.textContent, "", "无月标: mini blocks carry no text");
+  }
+  const dowRows = el.shadowRoot.querySelectorAll(".yeargrid .yc-dow");
+  assert.equal(dowRows.length, 1, "weekday letters only on the top row");
+  assert.deepEqual(
+    [...dowRows[0].querySelectorAll(".dowslot:first-child span")].map(
+      (s) => s.textContent,
+    ),
+    ["日", "一", "二", "三", "四", "五", "六"],
+  );
+  assert.equal(
+    el.shadowRoot.querySelector(".monthview"),
+    null,
+    "drill-down starts collapsed",
+  );
+  // Heat cells: continuous color-mix depth (16h -> 70%, 12h -> 55%).
+  const aug20 = yearCell(el, 2026, 7, 20);
+  assert.ok(aug20.classList.contains("on"), "8-20 marked");
+  assert.ok(
+    aug20.style.background.includes("70%"),
+    `16h -> 70% mix, got ${aug20.style.background}`,
+  );
+  const aug26 = yearCell(el, 2026, 7, 26);
+  assert.ok(aug26.classList.contains("on"), "8-26 marked");
+  assert.ok(aug26.style.background.includes("55%"), "12h -> 55% mix");
+  const aug25 = yearCell(el, 2026, 7, 25);
+  assert.ok(!aug25.classList.contains("on"), "8-25 unmarked");
+  assert.ok(aug25.classList.contains("past"), "8-25 clickable");
   el.remove();
 }
 
-// -- mark -> undo round trip --------------------------------------------
+// -- mark -> undo round trip (bubbled click opens the drill-down) --------
 {
   const el = mountPanel(createMockHass({ trips: fixtureTrips(), now: NOW }));
   await until(() => el.shadowRoot && el.shadowRoot.querySelector(".stats"), "roundtrip stats");
-  const dayCell = () => el.shadowRoot.querySelectorAll(".monthcol")[7].children[25];
-  const day25 = await until(() => {
-    const cell = dayCell();
+  const day25 = () => yearCell(el, 2026, 7, 25);
+  const day25Cell = await until(() => {
+    const cell = day25();
     return cell && cell.classList.contains("past") ? cell : null;
   }, "day 25 cell");
-  day25.click();
+  day25Cell.click();
   await until(() => {
-    const cell = dayCell();
+    const cell = day25();
     return cell && cell.classList.contains("on") ? cell : null;
   }, "day 25 marked");
   assert.equal(statNum(el, 0), "307 h", "after mark");
-  dayCell().click();
+  assert.ok(
+    el.shadowRoot.querySelector(".monthview"),
+    "day click opens the month drill-down",
+  );
+  day25().click();
   await until(() => {
-    const cell = dayCell();
+    const cell = day25();
     return cell && !cell.classList.contains("on") ? cell : null;
   }, "day 25 unmarked again");
   assert.equal(statNum(el, 0), "283 h", "after undo");
+  assert.ok(
+    el.shadowRoot.querySelector(".monthview"),
+    "day click inside the open month keeps it open",
+  );
   el.remove();
 }
 
@@ -145,9 +205,8 @@ function statNum(el, index) {
       );
     },
   };
-  const dayCell = () => el.shadowRoot.querySelectorAll(".monthcol")[7].children[21];
   const day21 = await until(() => {
-    const cell = dayCell();
+    const cell = yearCell(el, 2026, 7, 21);
     return cell && cell.classList.contains("on") ? cell : null;
   }, "day 21 covered cell");
   day21.click();
@@ -222,8 +281,7 @@ function statNum(el, index) {
   const base = mock.payload();
   const stale = { ...base, years: { ...base.years, 2026: 91 } };
   const fresh = { ...base, years: { ...base.years, 2026: 93 } };
-  const dayCell = (d) =>
-    el.shadowRoot.querySelectorAll(".monthcol")[7].children[d];
+  const dayCell = (d) => yearCell(el, 2026, 7, d);
   (
     await until(() => {
       const cell = dayCell(25);
@@ -280,10 +338,10 @@ function statNum(el, index) {
   };
   // Click mark 8-25 (the POST parks), then the 30s poll fires mid-POST
   // and parks too — the poll now carries the LARGER number.
-  const dayCell = () => el.shadowRoot.querySelectorAll(".monthcol")[7].children[25];
+  const day25 = () => yearCell(el, 2026, 7, 25);
   (
     await until(() => {
-      const cell = dayCell();
+      const cell = day25();
       return cell && cell.classList.contains("past") ? cell : null;
     }, "swallow day 25")
   ).click();
@@ -307,7 +365,7 @@ function statNum(el, index) {
   el.remove();
 }
 
-// -- F-569: the month stat follows the SELECTED month of any year --------
+// -- F-569: the month stat follows the expanded month (toggle semantics) -
 {
   const mock = createMockHass({ trips: fixtureTrips(), now: NOW });
   const el = mountPanel(mock);
@@ -315,12 +373,38 @@ function statNum(el, index) {
     () => el.shadowRoot && el.shadowRoot.querySelector(".stats"),
     "f569 stats",
   );
-  el._shiftYear(-1); // 2025: the old current-year gate rendered 0 here.
+  assert.equal(
+    el.shadowRoot.querySelector(".monthview"),
+    null,
+    "collapsed start",
+  );
+  el._shiftYear(-1); // 2025: the year switch collapses the drill-down.
+  assert.equal(el.shadowRoot.querySelector(".monthview"), null);
   el._selectMonth(11); // December 2025 — 1 business day in the fixture.
   await tick();
   const nums = el.shadowRoot.querySelectorAll(".stat .num");
   assert.equal(nums[0].textContent, "39 h", "2025 away hours");
-  assert.equal(nums[4].textContent, "1 天", "selected-month business days");
+  assert.equal(nums[4].textContent, "1 天", "expanded-month business days");
+  assert.ok(el.shadowRoot.querySelector(".monthview"), "select opens the drill-down");
+  // Knockout pair in the opened December (2025-12-30..2026-01-03 trip):
+  // 12-30 starts at 09:00 (top band uncovered -> ink), 12-31 is covered
+  // from 00:00 (band fully covered -> knocked out to the card bg).
+  const dec30 = bandCell(el, 2025, 11, 30);
+  assert.ok(
+    !dec30.querySelector(".bdate").classList.contains("cut"),
+    "12-30 09:00 start keeps the ink date",
+  );
+  const dec31 = bandCell(el, 2025, 11, 31);
+  assert.ok(
+    dec31.querySelector(".bdate").classList.contains("cut"),
+    "12-31 00:00 full cover knocks the date out",
+  );
+  el._selectMonth(11); // toggling the same month collapses it again
+  assert.equal(
+    el.shadowRoot.querySelector(".monthview"),
+    null,
+    "toggle collapses the drill-down",
+  );
   el.remove();
 }
 
@@ -357,11 +441,10 @@ function statNum(el, index) {
       });
     },
   };
-  const dayCell = () =>
-    el.shadowRoot.querySelectorAll(".monthcol")[7].children[21];
+  const day21 = () => yearCell(el, 2026, 7, 21);
   (
     await until(() => {
-      const cell = dayCell();
+      const cell = day21();
       return cell && cell.classList.contains("on") ? cell : null;
     }, "f570 covered cell")
   ).click();
@@ -379,7 +462,8 @@ function statNum(el, index) {
   );
   el.remove();
 }
-// -- F-584/F-588: hours-only year reachable + all four heat tiers --------
+
+// -- continuous heat depth mapping (replaces the F-588 tiers) -------------
 {
   const mock = createMockHass({ trips: fixtureTrips(), now: NOW });
   const el = mountPanel(mock);
@@ -390,29 +474,28 @@ function statNum(el, index) {
   // 2024 has only same-day outings: absent from the business years, but
   // the years_hours union must keep it in the nav (F-584).
   el._viewYear = 2024;
-  el._viewMonth = 2; // March
+  el._viewMonth = null;
   el._render();
   await tick();
   const nums = el.shadowRoot.querySelectorAll(".stat .num");
   assert.equal(nums[0].textContent, "8.33 h", "2024 away hours");
   assert.equal(nums[1].textContent, "0 天", "2024 business days");
-  const dayCell = (m, d) =>
-    el.shadowRoot.querySelectorAll(".monthcol")[m].children[d];
-  const mar5 = dayCell(2, 5); // 2024-03-05, 2h
+  // Depth = 10 + 90×min(h,24)/24: 2h -> 17.5%, 6h -> 32.5%.
+  const mar5 = yearCell(el, 2024, 2, 5); // 2024-03-05, 2h
   assert.ok(mar5.classList.contains("on"), "2024-03-05 shaded");
-  assert.ok(mar5.classList.contains("lvl1"), "2h is lvl1");
-  const jun10 = dayCell(5, 10); // 2024-06-10, 6h
+  assert.ok(mar5.style.background.includes("17.5%"), "2h -> 17.5% mix");
+  const jun10 = yearCell(el, 2024, 5, 10); // 2024-06-10, 6h
   assert.ok(jun10.classList.contains("on"), "2024-06-10 shaded");
-  assert.ok(jun10.classList.contains("lvl2"), "6h is lvl2");
-  // The remaining two tiers hit on 2026 data: 10h -> lvl3, 12h -> lvl4.
+  assert.ok(jun10.style.background.includes("32.5%"), "6h -> 32.5% mix");
+  // The clamp endpoint hits on 2026 data: 10h -> 47.5%, 24h -> 100%.
   el._viewYear = 2026;
   el._viewMonth = 8; // September
   el._render();
   await tick();
-  const sep1 = el.shadowRoot.querySelectorAll(".monthcol")[8].children[1];
-  assert.ok(sep1.classList.contains("lvl3"), "10h is lvl3");
-  const aug26 = el.shadowRoot.querySelectorAll(".monthcol")[7].children[26];
-  assert.ok(aug26.classList.contains("lvl4"), "12h is lvl4");
+  const sep1 = yearCell(el, 2026, 8, 1); // 10h
+  assert.ok(sep1.style.background.includes("47.5%"), "10h -> 47.5% mix");
+  const aug21 = yearCell(el, 2026, 7, 21); // 24h
+  assert.ok(aug21.style.background.includes("100%"), "24h -> 100% mix");
   // The five stat labels carry the two-layer split (label order nail).
   const labels = [...el.shadowRoot.querySelectorAll(".stat .lbl")].map(
     (n) => n.textContent,
@@ -427,33 +510,89 @@ function statNum(el, index) {
   el.remove();
 }
 
-// -- month-view 24h stripes (F-620) --------------------------------------
+// -- week-band month detail (replaces the F-620 stripe month view) --------
 // TZ premise: the runner runs with TZ=Asia/Shanghai (CI env; the dev
-// machine is +08:00). _hourCovered renders in the browser's local zone
-// by design (documented shortcut in panel.js).
+// machine is +08:00). _daySlices renders in the browser's local zone by
+// design (documented shortcut in panel.js).
 {
   const mock = createMockHass({ trips: fixtureTrips(), now: NOW });
   const el = mountPanel(mock);
   await until(
     () => el.shadowRoot && el.shadowRoot.querySelector(".stats"),
-    "stripe stats",
+    "band stats",
   );
-  el._viewYear = 2026;
-  el._viewMonth = 8; // September
-  el._render();
+  el._selectMonth(8); // September 2026
   await tick();
-  const rows = el.shadowRoot.querySelectorAll(".monthview .dayrow");
-  const sep1on = rows[0].querySelectorAll(".hourcell.on").length;
-  // 9/1 is covered 00:00-10:00 by the open segment -> 10 lit cells.
-  assert.equal(sep1on, 10, `9/1 stripe lit hours: ${sep1on}`);
-  const onDay = rows[0].querySelector(".on-day");
+  const mv = el.shadowRoot.querySelector(".monthview");
+  assert.ok(mv, "drill-down renders");
   assert.ok(
-    onDay && onDay.textContent.includes("10"),
-    `9/1 on-day label: ${onDay && onDay.textContent}`,
+    mv.querySelector(".mvhead").textContent.includes("2026 年 9 月"),
+    "month caption",
   );
-  const sep2on = rows[1].querySelectorAll(".hourcell.on").length;
-  assert.equal(sep2on, 0, `9/2 stripe must be dark: ${sep2on}`);
-  assert.equal(rows[1].querySelector(".on-day"), null, "9/2 has no on-day label");
+  // No side axis and no old per-day stripe rows.
+  assert.equal(el.shadowRoot.querySelector(".houraxis"), null, "no hour side axis");
+  assert.equal(el.shadowRoot.querySelector(".dayrow"), null, "old stripe rows are gone");
+  // Single weekday header row at the top of the detail.
+  const dows = mv.querySelectorAll(".mvgrid .dow");
+  assert.equal(dows.length, 7, "one weekday header row");
+  assert.deepEqual(
+    [...dows].map((s) => s.textContent),
+    ["日", "一", "二", "三", "四", "五", "六"],
+  );
+  const firstDow = new Date(2026, 8, 1).getDay();
+  const boxes = mv.querySelectorAll(".bandcell");
+  assert.equal(boxes.length, firstDow + 30, "leading pads + 30 day boxes");
+  // 9/1: the open segment covers 00:00-10:00 -> one fill from midnight
+  // spanning 10/24 of the bar, date knocked out, hover hint "10 小时".
+  const sep1 = bandCell(el, 2026, 8, 1);
+  const sep1fills = sep1.querySelectorAll(".bandfill");
+  assert.equal(sep1fills.length, 1, "9/1 has one fill");
+  assert.equal(sep1fills[0].style.top, "0%", "fill starts at midnight");
+  assert.equal(sep1fills[0].style.height, "41.67%", "fill spans 10h of 24h");
+  assert.ok(sep1.querySelector(".bdate").classList.contains("cut"), "9/1 date knocked out");
+  assert.equal(sep1.title, "10 小时", "hover hint is the bare hour count");
+  // 9/2: dark cell, ink date, zero-hour hint.
+  const sep2 = bandCell(el, 2026, 8, 2);
+  assert.equal(sep2.querySelectorAll(".bandfill").length, 0, "9/2 has no fill");
+  assert.ok(!sep2.querySelector(".bdate").classList.contains("cut"), "9/2 date stays ink");
+  assert.equal(sep2.title, "0 小时", "zero-hour hint");
+  // August: 8/20 starts at 08:00 (fill at 33.33%, top band uncovered ->
+  // ink date), 8/21 is covered from 00:00 (knocked out).
+  el._selectMonth(7);
+  await tick();
+  const aug20 = bandCell(el, 2026, 7, 20);
+  const aug20fills = aug20.querySelectorAll(".bandfill");
+  assert.equal(aug20fills.length, 1, "8/20 has one fill");
+  assert.equal(aug20fills[0].style.top, "33.33%", "8/20 fill starts 08:00");
+  assert.ok(
+    !aug20.querySelector(".bdate").classList.contains("cut"),
+    "8/20 08:00 start keeps the ink date",
+  );
+  const aug21 = bandCell(el, 2026, 7, 21);
+  assert.ok(
+    aug21.querySelector(".bdate").classList.contains("cut"),
+    "8/21 00:00 cover knocks the date out",
+  );
+  el.remove();
+}
+
+// -- block click toggles the drill-down -----------------------------------
+{
+  const mock = createMockHass({ trips: fixtureTrips(), now: NOW });
+  const el = mountPanel(mock);
+  await until(
+    () => el.shadowRoot && el.shadowRoot.querySelector(".stats"),
+    "toggle stats",
+  );
+  const block = el.shadowRoot.querySelectorAll(".monthblock")[8];
+  block.click(); // target = the block itself -> toggle opens
+  assert.ok(el.shadowRoot.querySelector(".monthview"), "block click opens");
+  block.click(); // toggle closes
+  assert.equal(
+    el.shadowRoot.querySelector(".monthview"),
+    null,
+    "block click toggles closed",
+  );
   el.remove();
 }
 
