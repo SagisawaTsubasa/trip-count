@@ -263,11 +263,24 @@ class TripCountPage extends HTMLElement {
     // shortcut: hour stripes and day cells are rendered in the browser's
     // local timezone; a browser whose zone differs from the HA zone can
     // see cells shifted by a day. Upgrade when a multi-zone user exists.
+    // shortcut: bad-segment warns are diagnostic-only — no user-visible
+    // inconsistency mark. Upgrade when a real calendar/detail mismatch
+    // case shows up in the wild (server-side normalize_trips keeps the
+    // trigger rate near zero).
     const segs = [];
     for (const trip of this._payload?.trips || []) {
       const start = new Date(trip.start);
       const end = trip.end ? new Date(trip.end) : null;
-      if (isNaN(start.getTime())) continue;
+      if (isNaN(start.getTime())) {
+        console.warn("trip_count: 段起点无法解析，已忽略:", trip.start, trip.end ?? "(开放段)");
+        continue;
+      }
+      if (end && isNaN(end.getTime())) {
+        // Keep the segment with its unparsed end: null means OPEN in the
+        // slice math, so corrupting it into null would paint a bar from
+        // the segment tail to "now" — worse than the zero-slice silence.
+        console.warn("trip_count: 段终点无法解析，该段不渲染竖条:", trip.start, trip.end);
+      }
       segs.push({ start, end });
     }
     return segs;
@@ -462,6 +475,7 @@ class TripCountPage extends HTMLElement {
     const now = new Date(this._payload.now);
     if (this._viewYear === null || !this._yearsAvailable(now).includes(this._viewYear)) {
       this._viewYear = now.getFullYear();
+      this._viewMonth = null; // the year vanished -> collapse the drill-down too (R1-fix TD-3)
     }
     wrap.append(this._renderHead(now));
     wrap.append(this._renderStats(now));
@@ -509,8 +523,8 @@ class TripCountPage extends HTMLElement {
       // Business-trip group (decision-point segments only).
       [`${year} 年出差天数`, (this._payload.years[year] || 0) + " <small>天</small>"],
       [`${year} 年出差次数`, (this._payload.trips_per_year[year] || 0) + " <small>次</small>"],
-      ["最长单次", (this._payload.longest ? this._payload.longest.days : 0) + " <small>天</small>"],
-      [`${anchorMonth + 1} 月出差天数`, monthTotal + " <small>天</small>"],
+      ["累计最长单次", (this._payload.longest ? this._payload.longest.days : 0) + " <small>天</small>"],
+      [`${year} 年 ${anchorMonth + 1} 月出差天数`, monthTotal + " <small>天</small>"],
     ];
     for (const [label, value] of items) {
       const stat = el("div", "stat");

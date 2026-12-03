@@ -609,8 +609,8 @@ function bandCell(el, year, month, day) {
     "2026 年离家小时",
     "2026 年出差天数",
     "2026 年出差次数",
-    "最长单次",
-    "9 月出差天数",
+    "累计最长单次",
+    "2026 年 9 月出差天数",
   ]);
   el.remove();
 }
@@ -708,6 +708,64 @@ function bandCell(el, year, month, day) {
   assert.ok(
     !may11.querySelector(".bdate").classList.contains("cut"),
     "3.4h leaves 0.1h of the band uncovered -> stays ink",
+  );
+  el.remove();
+}
+
+// -- unparseable segments warn instead of failing silently (R1 #5, TD-2) ---
+// The mock passes unknown segments through verbatim, so a trip with a
+// corrupt start string reaches _parseSegments untouched. M8: removing
+// the warn turns this block red. M9 follows in the next block.
+{
+  const badTrips = [
+    ...fixtureTrips(),
+    { start: "2026-08-05Tgarbage", end: "2026-08-06T10:00:00+08:00" },
+  ];
+  const mock = createMockHass({ trips: badTrips, now: NOW });
+  const el = mountPanel(mock);
+  await until(() => el.shadowRoot && el.shadowRoot.querySelector(".stats"), "warn stats");
+  const warnings = [];
+  const origWarn = console.warn;
+  console.warn = (...args) => warnings.push(args.map(String).join(" "));
+  try {
+    el._selectMonth(7); // August 2026: the detail parses payload.trips
+    await tick();
+  } finally {
+    console.warn = origWarn;
+  }
+  assert.ok(
+    warnings.some((w) => w.includes("2026-08-05Tgarbage")),
+    "unparseable start must warn with the raw value",
+  );
+  // The good segments of the same month still render their fills.
+  const aug20 = bandCell(el, 2026, 7, 20);
+  assert.ok(
+    aug20.querySelectorAll(".bandfill").length >= 1,
+    "good segments still render",
+  );
+  el.remove();
+}
+
+// -- year eviction also collapses the drill-down (R1 #6, TD-3) -------------
+{
+  const mock = createMockHass({ trips: fixtureTrips(), now: NOW });
+  const el = mountPanel(mock);
+  await until(() => el.shadowRoot && el.shadowRoot.querySelector(".stats"), "evict stats");
+  el._viewYear = 2024; // hours-only year: reachable via the F-584 union…
+  el._viewMonth = 2;
+  // …then evict it: with years_hours emptied, 2024 drops out of
+  // _yearsAvailable (the fixture `years` never contained it) and the
+  // render must reset BOTH the year and the expanded month — the old
+  // reset kept _viewMonth and drilled into "current year + stale month".
+  el._payload = { ...el._payload, years_hours: {} };
+  el._render();
+  await tick();
+  assert.equal(el._viewYear, 2026, "year resets to the payload-now year");
+  assert.equal(el._viewMonth, null, "the drill-down collapses with the year");
+  assert.equal(
+    el.shadowRoot.querySelector(".monthview"),
+    null,
+    "no month detail after the eviction reset",
   );
   el.remove();
 }
