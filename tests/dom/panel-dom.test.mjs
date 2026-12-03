@@ -198,7 +198,9 @@ function bandCell(el, year, month, day) {
     el.shadowRoot.querySelector(".monthview"),
     "day click opens the month drill-down",
   );
-  day25().click();
+  day25().click(); // TC: the first click on a shaded cell arms only
+  await until(() => el.shadowRoot.querySelector(".toast.ok"), "undo arming hint");
+  day25().click(); // the second click confirms the undo
   await until(() => {
     const cell = day25();
     return cell && !cell.classList.contains("on") ? cell : null;
@@ -230,8 +232,13 @@ function bandCell(el, year, month, day) {
     const cell = yearCell(el, 2026, 7, 21);
     return cell && cell.classList.contains("on") ? cell : null;
   }, "day 21 covered cell");
-  day21.click();
-  const toast = await until(() => el.shadowRoot.querySelector(".toast"), "error toast");
+  day21.click(); // TC: arms the undo confirm
+  await until(() => el.shadowRoot.querySelector(".toast.ok"), "undo arming hint");
+  yearCell(el, 2026, 7, 21).click(); // confirm -> the undo POST errors
+  const toast = await until(
+    () => el.shadowRoot.querySelector(".toast:not(.ok)"),
+    "error toast",
+  );
   assert.equal(toast.textContent, "该日期在正在进行的出差段内，请先按「回家」闭段再撤销。");
   el.hass = mock;
   await el._refresh();
@@ -314,7 +321,13 @@ function bandCell(el, year, month, day) {
       const cell = dayCell(24);
       return cell && cell.classList.contains("past") ? cell : null;
     }, "ooo day 24")
-  ).click();
+  ).click(); // TC: arms the undo confirm (no POST parks yet)
+  (
+    await until(() => {
+      const cell = dayCell(24);
+      return cell && cell.classList.contains("past") ? cell : null;
+    }, "ooo day 24 again")
+  ).click(); // confirm -> the undo POST parks
   await tick();
   assert.ok(
     pending.has("2026-08-25") && pending.has("2026-08-24"),
@@ -468,12 +481,22 @@ function bandCell(el, year, month, day) {
       const cell = day21();
       return cell && cell.classList.contains("on") ? cell : null;
     }, "f570 covered cell")
-  ).click();
-  await tick(); // the POST is parked mid-flight now
+  ).click(); // TC: arms the undo confirm
+  await until(() => el.shadowRoot.querySelector(".toast.ok"), "f570 arming hint");
+  (
+    await until(() => {
+      const cell = day21();
+      return cell && cell.classList.contains("on") ? cell : null;
+    }, "f570 covered cell again")
+  ).click(); // confirm -> the undo POST parks mid-flight now
+  await tick();
   el._refresh(); // an in-flight poll with the LATER poll number
   await tick();
   releasePost(); // the POST settles with the error
-  await until(() => el.shadowRoot.querySelector(".toast"), "f570 error toast");
+  await until(
+    () => el.shadowRoot.querySelector(".toast:not(.ok)"),
+    "f570 error toast",
+  );
   releaseGet(); // the stale pre-mutation poll lands AFTER the failure
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.ok(postSettled, "the POST must have settled with the error");
@@ -481,6 +504,51 @@ function bandCell(el, year, month, day) {
     el.shadowRoot.querySelector(".toast"),
     "error toast must survive a stale poll (F-570)",
   );
+  el.remove();
+}
+
+// -- shaded-cell undo needs a double click (R1 #3, R1-fix TC) --------------
+// 2024-09-15 (0.33h groceries, no judge day) is shaded and clickable:
+// the first click must NOT POST (arm + hint toast), a successful
+// refresh must disarm, and the second consecutive click must POST
+// exactly once and land. M6: disabling the confirm branch turns this
+// block red.
+{
+  const mock = createMockHass({ trips: fixtureTrips(), now: NOW });
+  let posts = 0;
+  const el = mountPanel({
+    language: "zh-Hans",
+    fetchWithAuth(url, opts = {}) {
+      if (opts.method) posts += 1;
+      return mock.fetchWithAuth(url, opts);
+    },
+  });
+  await until(() => el.shadowRoot && el.shadowRoot.querySelector(".stats"), "tc stats");
+  el._viewYear = 2024; // hours-only year (F-584 union keeps it reachable)
+  el._render();
+  await tick();
+  const sep15 = () => yearCell(el, 2024, 8, 15);
+  (
+    await until(() => {
+      const cell = sep15();
+      return cell && cell.classList.contains("on") ? cell : null;
+    }, "tc shaded cell")
+  ).click();
+  await tick();
+  assert.equal(posts, 0, "first click must not POST");
+  await until(() => el.shadowRoot.querySelector(".toast.ok"), "arming hint toast");
+  // A successful refresh disarms the pending confirm (hint cleared too).
+  await el._refresh();
+  assert.equal(el.shadowRoot.querySelector(".toast"), null, "refresh clears the hint");
+  sep15().click();
+  await tick();
+  assert.equal(posts, 0, "refresh must disarm the armed undo");
+  sep15().click(); // second consecutive click: confirm
+  await until(() => {
+    const cell = sep15();
+    return cell && !cell.classList.contains("on") ? cell : null;
+  }, "tc undone");
+  assert.equal(posts, 1, "confirm click POSTs exactly once");
   el.remove();
 }
 
