@@ -23,6 +23,13 @@
  * Mutations (click a day cell) POST /api/trip_count/mark_day|undo_day
  * and re-render from the response payload — the server stays the single
  * judge (open-trip / future-day refusals come back as error keys).
+ * A grey cell marks directly (additive, reversible); a shaded cell
+ * needs a SECOND click to undo (R1-fix TC, 2026-12-04): undo_day
+ * deletes/splits every segment covering that day — including non-
+ * business outings — so the destructive action is damped behind an
+ * arm-then-confirm step (hint toast on the first click, armed state
+ * cleared by the next successful refresh). Mobile gets the same gate
+ * (no reliance on the hover title).
  *
  * R1 lesson: this._payload is the single data source; every response
  * replaces it wholesale and triggers a full re-render, so no render path
@@ -219,6 +226,7 @@ class TripCountPage extends HTMLElement {
     this._viewYear = null; // selected year in the year nav
     this._viewMonth = null; // expanded drill-down month; null = collapsed
     this._toast = null; // {text, ok}
+    this._armedUndo = null; // iso of the shaded cell awaiting undo confirm (TC)
     this._root = this.attachShadow({ mode: "open" });
   }
 
@@ -338,6 +346,7 @@ class TripCountPage extends HTMLElement {
       if (seq !== this._pollSeq) return;
       this._payload = payload;
       this._toast = null; // a successful poll clears a stale error banner (R1 #4)
+      this._armedUndo = null; // and disarms a pending undo confirm (paired with the toast)
       this._render();
     } catch (err) {
       if (seq !== this._pollSeq) return;
@@ -396,10 +405,27 @@ class TripCountPage extends HTMLElement {
 
   _toggleDay(day) {
     // Same source the grid renders from (payload.hours): a grey cell
-    // offers mark_day, a shaded one undo_day — display and action can
-    // never disagree (single derivation point on the server).
+    // offers mark_day directly (additive — a backfill is reversible via
+    // undo), a shaded one undo_day behind a double-click confirm. The
+    // hours>0 shading is ALL-segment semantics while undo_day operates
+    // on the segment ledger, so the confirmation is what keeps a stray
+    // click (e.g. on touch, where the hover title never shows) from
+    // deleting real non-business records (R1-fix TC); mark stays
+    // single-click (asymmetric gate: additive vs destructive).
     const away = (this._payload.hours || {})[isoOf(day)] || 0;
     if (away > 0) {
+      const iso = isoOf(day);
+      if (this._armedUndo !== iso) {
+        // First click arms only. Lifecycle: set/consume here, cleared on
+        // the next successful refresh — the hint toast and the armed
+        // state live and die together (no timer; the window is one poll
+        // period at most).
+        this._armedUndo = iso;
+        this._toast = { text: "再点一次确认撤销该天的离家记录", ok: true };
+        this._render();
+        return;
+      }
+      this._armedUndo = null;
       this._mutate(API_UNDO, day);
     } else {
       this._mutate(API_MARK, day);
@@ -506,7 +532,9 @@ class TripCountPage extends HTMLElement {
     const next = el("button", null, "›");
     next.addEventListener("click", () => this._shiftYear(1));
     nav.append(prev, el("span", "yr", String(this._viewYear)), next);
-    nav.append(el("span", "hint", "点月块展开逐日 24 小时；点日期格补录/撤销"));
+    nav.append(
+      el("span", "hint", "点月块展开逐日 24 小时；点日期格补录；已着色格再点一次确认撤销"),
+    );
     if (years.indexOf(this._viewYear) === 0) prev.disabled = true;
     if (years.indexOf(this._viewYear) === years.length - 1) next.disabled = true;
     card.append(nav);
