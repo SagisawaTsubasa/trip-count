@@ -27,7 +27,10 @@
  * (card-dom); M6 the confirm branch disabled turns the armed-undo
  * block red; M7 old stat labels turn the label deepEqual red; M8 the
  * bad-segment warn removed turns that block red; M9 the _viewMonth
- * reset removed turns the year-eviction block red.
+ * reset removed turns the year-eviction block red. R2-fix: M10a/b/c
+ * remove ONE paired armed clear each (mark success / mutation failure
+ * / refresh failure) and turn the matching residual stage red; M11
+ * the old hover title wording turns the title assert red.
  */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -537,6 +540,10 @@ function bandCell(el, year, month, day) {
   await tick();
   assert.equal(posts, 0, "first click must not POST");
   await until(() => el.shadowRoot.querySelector(".toast.ok"), "arming hint toast");
+  assert.ok(
+    sep15().title.includes("再点一次确认撤销"),
+    "shaded hover title promises the confirm step (R2 [2])",
+  );
   // A successful refresh disarms the pending confirm (hint cleared too).
   await el._refresh();
   assert.equal(el.shadowRoot.querySelector(".toast"), null, "refresh clears the hint");
@@ -549,6 +556,141 @@ function bandCell(el, year, month, day) {
     return cell && !cell.classList.contains("on") ? cell : null;
   }, "tc undone");
   assert.equal(posts, 1, "confirm click POSTs exactly once");
+  el.remove();
+}
+
+// -- armed undo dies with EVERY toast write (R2 [1], R2-fix M10) ----------
+// R1-fix TC cleared the armed undo only on the refresh-success path;
+// three residual paths (mark success, mutation failure, refresh
+// failure) replaced or cleared the hint toast while the armed state
+// survived — the next single click then deleted the day without any
+// confirmation. Each stage mounts its own element; mutations M10a/b/c
+// remove ONE paired clear each in panel.js and turn exactly the
+// matching stage red.
+{
+  // stage a — mark success: marking ANOTHER cell must disarm.
+  const mock = createMockHass({ trips: fixtureTrips(), now: NOW });
+  let posts = 0;
+  const el = mountPanel({
+    language: "zh-Hans",
+    fetchWithAuth(url, opts = {}) {
+      if (opts.method) posts += 1;
+      return mock.fetchWithAuth(url, opts);
+    },
+  });
+  await until(() => el.shadowRoot && el.shadowRoot.querySelector(".stats"), "m10a stats");
+  el._viewYear = 2024;
+  el._render();
+  await tick();
+  const sep15 = () => yearCell(el, 2024, 8, 15);
+  const jan10 = () => yearCell(el, 2024, 0, 10); // isolated grey day
+  (
+    await until(() => {
+      const cell = sep15();
+      return cell && cell.classList.contains("on") ? cell : null;
+    }, "m10a shaded cell")
+  ).click(); // arm: no POST
+  await until(() => el.shadowRoot.querySelector(".toast.ok"), "m10a arming hint");
+  (
+    await until(() => {
+      const cell = jan10();
+      return cell && cell.classList.contains("past") && !cell.classList.contains("on")
+        ? cell
+        : null;
+    }, "m10a grey cell")
+  ).click(); // mark 2024-01-10 -> success POST
+  await until(() => {
+    const cell = jan10();
+    return cell && cell.classList.contains("on") ? cell : null;
+  }, "m10a marked");
+  assert.equal(posts, 1, "the mark settled exactly once");
+  sep15().click(); // single click on the shaded cell
+  await tick();
+  assert.equal(posts, 1, "mark on another cell must disarm the armed undo");
+  await until(() => el.shadowRoot.querySelector(".toast.ok"), "m10a re-armed hint");
+  sep15().click(); // confirm
+  await until(() => {
+    const cell = sep15();
+    return cell && !cell.classList.contains("on") ? cell : null;
+  }, "m10a undone");
+  assert.equal(posts, 2, "the confirm click POSTs exactly once");
+  el.remove();
+}
+{
+  // stage b — mutation failure: the error toast replaces the hint.
+  const mock = createMockHass({ trips: fixtureTrips(), now: NOW });
+  let posts = 0;
+  const el = mountPanel({
+    language: "zh-Hans",
+    fetchWithAuth(url, opts = {}) {
+      if (opts.method) {
+        posts += 1;
+        return new Response(
+          JSON.stringify({ ok: false, error_key: "undo_day_in_open_trip" }),
+          { status: 400, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return mock.fetchWithAuth(url, opts);
+    },
+  });
+  await until(() => el.shadowRoot && el.shadowRoot.querySelector(".stats"), "m10b stats");
+  el._viewYear = 2024;
+  el._render();
+  await tick();
+  const sep15 = () => yearCell(el, 2024, 8, 15);
+  const jan10 = () => yearCell(el, 2024, 0, 10); // isolated grey day
+  (
+    await until(() => {
+      const cell = sep15();
+      return cell && cell.classList.contains("on") ? cell : null;
+    }, "m10b shaded cell")
+  ).click(); // arm: no POST
+  await until(() => el.shadowRoot.querySelector(".toast.ok"), "m10b arming hint");
+  jan10().click(); // the mark POST fails -> error toast replaces the hint
+  await until(() => el.shadowRoot.querySelector(".toast:not(.ok)"), "m10b error toast");
+  assert.equal(posts, 1, "the failed mark POSTed exactly once");
+  sep15().click(); // single click on the shaded cell
+  await tick();
+  assert.equal(posts, 1, "a failed mutation must disarm the armed undo");
+  await until(() => el.shadowRoot.querySelector(".toast.ok"), "m10b re-armed hint");
+  el.remove();
+}
+{
+  // stage c — refresh failure: a failed poll kills the hint too.
+  const mock = createMockHass({ trips: fixtureTrips(), now: NOW });
+  let posts = 0;
+  const el = mountPanel({
+    language: "zh-Hans",
+    fetchWithAuth(url, opts = {}) {
+      if (opts.method) posts += 1;
+      return mock.fetchWithAuth(url, opts);
+    },
+  });
+  await until(() => el.shadowRoot && el.shadowRoot.querySelector(".stats"), "m10c stats");
+  el._viewYear = 2024;
+  el._render();
+  await tick();
+  const sep15 = () => yearCell(el, 2024, 8, 15);
+  (
+    await until(() => {
+      const cell = sep15();
+      return cell && cell.classList.contains("on") ? cell : null;
+    }, "m10c shaded cell")
+  ).click(); // arm: no POST
+  await until(() => el.shadowRoot.querySelector(".toast.ok"), "m10c arming hint");
+  el.hass = {
+    language: "zh-Hans",
+    fetchWithAuth(url, opts = {}) {
+      if (opts.method) posts += 1;
+      return Promise.reject(new Error("poll failed"));
+    },
+  };
+  await el._refresh(); // the poll fails -> error toast replaces the hint
+  await until(() => el.shadowRoot.querySelector(".toast:not(.ok)"), "m10c error toast");
+  sep15().click(); // single click on the shaded cell
+  await tick();
+  assert.equal(posts, 0, "a failed refresh must disarm the armed undo");
+  await until(() => el.shadowRoot.querySelector(".toast.ok"), "m10c re-armed hint");
   el.remove();
 }
 
