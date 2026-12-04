@@ -1,11 +1,12 @@
 """Generate tests/fixtures/marked-days.json from the logic.py derivation.
 
 The fixture pins EVERYTHING the node parity test
-(tests/dom/day-parity.test.mjs) asserts the dev mock against: the
-segment -> marked-day geometry (iter_marked_dates), the two-layer
-business stats (decision-point days, trip counts, longest), and the
-away-hours maps (hours/years_hours) that are the heatmap's only data
-source. CI regenerates it and fails on drift, so any logic.py
+(tests/dom/day-parity.test.mjs) asserts the dev mock against — the
+eleven payload diffs: the two-layer business stats (years, months,
+trips_per_year, trip_count, longest), the away-hours maps
+(hours/years_hours) that are the heatmap's only data source, the
+open-trip surface (open_trip, day_n) and the pass-through echo
+(now, trips). CI regenerates it and fails on drift, so any logic.py
 derivation change without a regenerated fixture turns red — the mock
 (harness fidelity) can never silently drift from the authoritative
 server pipeline in web.py. The former three-way _dayCovered parity is
@@ -41,7 +42,6 @@ from logic import (  # noqa: E402
     days_by_year,
     hours_by_day,
     hours_by_year,
-    iter_marked_dates,
     longest_trip,
     open_trip,
     trip_count,
@@ -72,10 +72,19 @@ TRIPS = [
     # 3.6h fully covers the 0-3.5h band (cut), 3.4h leaves the last 0.1h
     # uncovered (no cut) at KNOCKOUT_MIN_COVER=1.0. Neither crosses the
     # 04:00 judge point, so the business stats stay untouched — hours
-    # gains the two days, years_hours gains 2023: 7.0, and marked_days
-    # (ALL-segment day coverage, iter_marked_dates) gains the two dates.
+    # gains the two days, years_hours gains 2023: 7.0.
     {"start": "2023-05-10T00:00:00+08:00", "end": "2023-05-10T03:36:00+08:00"},
     {"start": "2023-05-11T00:00:00+08:00", "end": "2023-05-11T03:24:00+08:00"},
+    # 2023-06-15: judged-start discriminator (F-651, R2 [6]). The start
+    # sits EXACTLY on the 04:00 decision point: logic.py:306 judges
+    # `point >= start` (e6e1a56 half-open verdict) and counts the day.
+    # Displacement: 2023 gains 1 business day / 1 trip (years/months/
+    # trips_per_year/trip_count +1), hours gains 2023-06-15 = 2.25
+    # (04:00->06:15), years_hours 7.0 -> 9.25; longest stays 4 days
+    # (1 < 4); no DOM assert touches 2023 counts. The mock only judges
+    # this day after its `cp >= startMs` fix -> day-parity red on the
+    # old exclusive form (M16 reverts that line -> red again).
+    {"start": "2023-06-15T04:00:00+08:00", "end": "2023-06-15T06:15:00+08:00"},
 ]
 
 
@@ -83,17 +92,14 @@ JUDGE_HOUR = 4  # the web.py default decision point
 
 
 def main() -> int:
-    # The derivation functions read data.get(DATA_TRIPS); iter_marked_dates
-    # alone takes the bare segment list.
+    # The derivation functions read data.get(DATA_TRIPS).
     data = {DATA_TRIPS: TRIPS}
-    marked = sorted(day.isoformat() for day in iter_marked_dates(TRIPS, NOW))
     hours = hours_by_day(data, NOW)
     years = days_by_year(data, NOW, JUDGE_HOUR)
     per_year = trips_per_year(data, NOW, JUDGE_HOUR)
     longest = longest_trip(data, NOW, JUDGE_HOUR)
     year_hours = hours_by_year(data, NOW)
     fixture = {
-        "marked_days": marked,
         "now": NOW.isoformat(),
         "trips": TRIPS,
         "judge_hour": JUDGE_HOUR,
@@ -127,8 +133,8 @@ def main() -> int:
         newline="\n",
     )
     print(
-        f"wrote {out} ({len(marked)} marked days, "
-        f"{len(hours)} hour days, {fixture['trip_count']} business trips)"
+        f"wrote {out} ({len(hours)} hour days, "
+        f"{fixture['trip_count']} business trips)"
     )
     return 0
 

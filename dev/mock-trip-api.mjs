@@ -6,6 +6,14 @@
  * renders in a real browser. Payload assembly mirrors web.py at harness
  * fidelity; the authoritative derivation stays in logic.py / web.py and
  * their pytest nails.
+ *
+ * Mutation-endpoint fence (R2 [6], shortcut): mark_day/undo_day
+ * implement ISOLATED-day semantics only (push/splice) — no day-adjacent
+ * merge and no split/truncate (see logic.py:528-548/574-607). DOM tests
+ * must assert mutated state only on days with no day-adjacent segments
+ * (currently 2026-08-05, 2024-01-10, 2024-09-15); adjacency semantics
+ * live in pytest, and split-rendering truth is pinned by the
+ * direct-payload block in panel-dom.test.mjs.
  */
 
 export function jsonResponse(data, status = 200) {
@@ -58,12 +66,13 @@ function isoOfDay(ms) {
   )}`;
 }
 
-// Decision points strictly inside [startMs, endMs) as wall midnights.
+// Decision points inside [startMs, endMs) as wall midnights — the START
+// boundary is inclusive (logic.py:306 judges point >= start, F-651).
 function judgedDays(startMs, endMs) {
   const days = [];
   for (let day = wallMidnight(startMs); day <= wallMidnight(endMs); day += DAY_MS) {
     const cp = day + JUDGE_HOUR * 3600000;
-    if (cp > startMs && cp < endMs) days.push(day);
+    if (cp >= startMs && cp < endMs) days.push(day);
   }
   return days;
 }
