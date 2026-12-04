@@ -30,7 +30,12 @@
  * reset removed turns the year-eviction block red. R2-fix: M10a/b/c
  * remove ONE paired armed clear each (mark success / mutation failure
  * / refresh failure) and turn the matching residual stage red; M11
- * the old hover title wording turns the title assert red.
+ * the old hover title wording turns the title assert red; M12 removes
+ * the year-switch _viewMonth reset and M13 the prev-button listener —
+ * each turns the rewritten F-569 collapse red; M14 the conditional
+ * rebind turns the live-node toggle-close red; M15a removes the
+ * bad-end warn / M15b the whole end branch — each turns the end-warn
+ * assert red while the start warn (M8) stays green.
  */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -415,7 +420,17 @@ function bandCell(el, year, month, day) {
     null,
     "collapsed start",
   );
-  el._shiftYear(-1); // 2025: the year switch collapses the drill-down.
+  // Establish the expanded state FIRST, then navigate years via the
+  // REAL prev button (panel.js:544-545). The old direct `_shiftYear(-1)`
+  // call asserted a collapse that was already true (vacuous green, R2
+  // [3]) and no test ever clicked the year-nav wiring.
+  el._selectMonth(7); // August 2026 — the drill-down opens
+  await tick();
+  assert.ok(el.shadowRoot.querySelector(".monthview"), "expanded start established");
+  el.shadowRoot.querySelectorAll(".yearnav button")[0].click(); // real prev
+  await tick();
+  assert.equal(el._viewYear, 2025, "prev button navigates to 2025");
+  assert.equal(el._viewMonth, null, "the year switch collapses the drill-down");
   assert.equal(el.shadowRoot.querySelector(".monthview"), null);
   el._selectMonth(11); // December 2025 — 1 business day in the fixture.
   await tick();
@@ -855,13 +870,19 @@ function bandCell(el, year, month, day) {
 }
 
 // -- unparseable segments warn instead of failing silently (R1 #5, TD-2) ---
-// The mock passes unknown segments through verbatim, so a trip with a
-// corrupt start string reaches _parseSegments untouched. M8: removing
-// the warn turns this block red. M9 follows in the next block.
+// The mock passes unknown segments through verbatim, so trips with a
+// corrupt start / corrupt end string reach _parseSegments untouched.
+// M8: removing the start warn turns this block red; M15a: removing the
+// end warn / M15b: removing the whole end branch — each turns the end
+// asserts red. M9 follows in the next block.
 {
   const badTrips = [
     ...fixtureTrips(),
     { start: "2026-08-05Tgarbage", end: "2026-08-06T10:00:00+08:00" },
+    // R2 [5]: the corrupt-END branch (panel.js:278-283) had zero nails —
+    // the only injected corruption was a bad START, so deleting the end
+    // warn or the whole end branch stayed green.
+    { start: "2026-08-05T00:00:00+08:00", end: "2026-08-06Tgarbage" },
   ];
   const mock = createMockHass({ trips: badTrips, now: NOW });
   const el = mountPanel(mock);
@@ -878,6 +899,15 @@ function bandCell(el, year, month, day) {
   assert.ok(
     warnings.some((w) => w.includes("2026-08-05Tgarbage")),
     "unparseable start must warn with the raw value",
+  );
+  assert.ok(
+    warnings.some((w) => w.includes("2026-08-06Tgarbage")),
+    "unparseable end must warn with the raw value (R2 [5])",
+  );
+  assert.equal(
+    bandCell(el, 2026, 7, 5).querySelectorAll(".bandfill").length,
+    0,
+    "unparseable end renders no bar",
   );
   // The good segments of the same month still render their fills.
   const aug20 = bandCell(el, 2026, 7, 20);
@@ -923,7 +953,11 @@ function bandCell(el, year, month, day) {
   const block = el.shadowRoot.querySelectorAll(".monthblock")[8];
   block.click(); // target = the block itself -> toggle opens
   assert.ok(el.shadowRoot.querySelector(".monthview"), "block click opens");
-  block.click(); // toggle closes
+  // The first click re-rendered the whole grid (replaceChildren), so the
+  // stale `block` reference is DETACHED — jsdom still dispatches clicks
+  // on detached nodes, making the old second click prove nothing about
+  // the live wiring (R2 [4]). Must click the LIVE re-rendered node.
+  el.shadowRoot.querySelectorAll(".monthblock")[8].click(); // toggle closes
   assert.equal(
     el.shadowRoot.querySelector(".monthview"),
     null,
