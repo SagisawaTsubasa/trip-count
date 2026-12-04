@@ -35,7 +35,8 @@
  * each turns the rewritten F-569 collapse red; M14 the conditional
  * rebind turns the live-node toggle-close red; M15a removes the
  * bad-end warn / M15b the whole end branch — each turns the end-warn
- * assert red while the start warn (M8) stays green.
+ * assert red while the start warn (M8) stays green; M16 reverts the
+ * mock judgedDays start to exclusive and turns day-parity red.
  */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -188,31 +189,35 @@ function bandCell(el, year, month, day) {
 }
 
 // -- mark -> undo round trip (bubbled click opens the drill-down) --------
+// 2026-08-05 is an ISOLATED fixture day (no day-adjacent segments), so
+// the mock's push/splice mutation equals the server's create/remove and
+// the 307/283 numbers are dual-engine values, not mock-only values
+// (R2 [6]; see the mutation-endpoint fence in dev/mock-trip-api.mjs).
 {
   const el = mountPanel(createMockHass({ trips: fixtureTrips(), now: NOW }));
   await until(() => el.shadowRoot && el.shadowRoot.querySelector(".stats"), "roundtrip stats");
-  const day25 = () => yearCell(el, 2026, 7, 25);
-  const day25Cell = await until(() => {
-    const cell = day25();
+  const day5 = () => yearCell(el, 2026, 7, 5);
+  const day5Cell = await until(() => {
+    const cell = day5();
     return cell && cell.classList.contains("past") ? cell : null;
-  }, "day 25 cell");
-  day25Cell.click();
+  }, "day 5 cell");
+  day5Cell.click();
   await until(() => {
-    const cell = day25();
+    const cell = day5();
     return cell && cell.classList.contains("on") ? cell : null;
-  }, "day 25 marked");
+  }, "day 5 marked");
   assert.equal(statNum(el, 0), "307 h", "after mark");
   assert.ok(
     el.shadowRoot.querySelector(".monthview"),
     "day click opens the month drill-down",
   );
-  day25().click(); // TC: the first click on a shaded cell arms only
+  day5().click(); // TC: the first click on a shaded cell arms only
   await until(() => el.shadowRoot.querySelector(".toast.ok"), "undo arming hint");
-  day25().click(); // the second click confirms the undo
+  day5().click(); // the second click confirms the undo
   await until(() => {
-    const cell = day25();
+    const cell = day5();
     return cell && !cell.classList.contains("on") ? cell : null;
-  }, "day 25 unmarked again");
+  }, "day 5 unmarked again");
   assert.equal(statNum(el, 0), "283 h", "after undo");
   assert.ok(
     el.shadowRoot.querySelector(".monthview"),
@@ -277,7 +282,8 @@ function bandCell(el, year, month, day) {
   await tick(); // let the parked GET issue (seq = 1)
   // Payload has not loaded yet, so the click path cannot be used here;
   // the mutation entry itself is what R1 #2 pins (click path above).
-  el._mutate("/api/trip_count/mark_day", new Date(2026, 7, 25));
+  // 8/5: isolated day fence (see the round-trip block).
+  el._mutate("/api/trip_count/mark_day", new Date(2026, 7, 5));
   await until(() => el.shadowRoot && el.shadowRoot.querySelector(".stats"), "seq stats");
   assert.equal(statNum(el, 0), "307 h", "mutation applied");
   releaseGet(); // the stale pre-mutation GET lands now
@@ -380,12 +386,12 @@ function bandCell(el, year, month, day) {
   };
   // Click mark 8-25 (the POST parks), then the 30s poll fires mid-POST
   // and parks too — the poll now carries the LARGER number.
-  const day25 = () => yearCell(el, 2026, 7, 25);
+  const day5 = () => yearCell(el, 2026, 7, 5); // isolated day fence (round-trip block)
   (
     await until(() => {
-      const cell = day25();
+      const cell = day5();
       return cell && cell.classList.contains("past") ? cell : null;
-    }, "swallow day 25")
+    }, "swallow day 5")
   ).click();
   await tick();
   el._refresh();
@@ -963,6 +969,97 @@ function bandCell(el, year, month, day) {
     null,
     "block click toggles closed",
   );
+  el.remove();
+}
+
+// -- server-side merge/split rendering truth (R2 [6], direct payload) -----
+// The mock's mutation endpoints are isolated-day only (fence in
+// dev/mock-trip-api.mjs), so the day-adjacent merge/split semantics
+// never reach a DOM test through the mock. This block injects the
+// VERIFIED post-undo payload shape directly (probe-b131r2-server-mutate
+// re-run against logic.py: mark 8/25 merges the 8/20-24 + 8/26 segments
+// into 8/20 08:00 -> 8/26 20:00; undo 8/25 splits it into 8/24
+// 23:59:59.999999 (microsecond tail) + 8/26 00:00 -> 20:00; years
+// 13 -> 12). Constants are data from the probe run, not a JS
+// re-derivation (F-645: no copied formula).
+{
+  const mock = createMockHass({ trips: fixtureTrips(), now: NOW });
+  const el = mountPanel(mock);
+  await until(() => el.shadowRoot && el.shadowRoot.querySelector(".stats"), "split stats");
+  el._payload = {
+    ok: true,
+    now: NOW,
+    trips: [
+      { start: "2026-08-20T08:00:00+08:00", end: "2026-08-24T23:59:59.999999+08:00" },
+      { start: "2026-08-26T00:00:00+08:00", end: "2026-08-26T20:00:00+08:00" },
+    ],
+    cleanable: false,
+    cleanable_until: null,
+    years: { 2026: 5 },
+    months: { 2026: { 8: 5 } },
+    trips_per_year: { 2026: 1 },
+    trip_count: 1,
+    longest: {
+      start: "2026-08-20T08:00:00+08:00",
+      end: "2026-08-24T23:59:59.999999+08:00",
+      days: 4,
+    },
+    open_trip: null,
+    day_n: null,
+    hours: {
+      "2026-08-20": 16,
+      "2026-08-21": 24,
+      "2026-08-22": 24,
+      "2026-08-23": 24,
+      "2026-08-24": 24,
+      "2026-08-26": 20,
+    }, // 8-25 has NO key: the split reopened the gap day
+    years_hours: { 2026: 132 }, // 16 + 24*4 + 20
+  };
+  el._render();
+  await tick();
+  // Year grid: the gap day is unshaded; the split tails render at the
+  // probed depths (24h -> 100% mix, 20h -> 10 + 90*20/24 = 85%).
+  assert.ok(
+    !yearCell(el, 2026, 7, 25).classList.contains("on"),
+    "8-25 gap day unshaded after the split",
+  );
+  const aug24 = yearCell(el, 2026, 7, 24);
+  assert.ok(aug24.classList.contains("on"), "8-24 split tail shaded");
+  assert.equal(
+    aug24.style.background,
+    "color-mix(in srgb, var(--primary-color, #03a9f4) 100%, var(--card-background-color, #fff))",
+    "24h split tail -> 100% mix",
+  );
+  const aug26 = yearCell(el, 2026, 7, 26);
+  assert.ok(aug26.classList.contains("on"), "8-26 split tail shaded");
+  assert.equal(
+    aug26.style.background,
+    "color-mix(in srgb, var(--primary-color, #03a9f4) 85%, var(--card-background-color, #fff))",
+    "20h split tail -> 85% mix",
+  );
+  // Month detail: the gap day has zero fills; each split tail renders a
+  // single fill with the probed geometry (8-24 full day incl. the
+  // microsecond tail, 8-26 midnight-to-20:00 = 83.33% of the bar).
+  el._selectMonth(7); // August 2026
+  await tick();
+  assert.equal(
+    bandCell(el, 2026, 7, 25).querySelectorAll(".bandfill").length,
+    0,
+    "8-25 renders zero fills after the split",
+  );
+  const fills24 = bandCell(el, 2026, 7, 24).querySelectorAll(".bandfill");
+  assert.equal(fills24.length, 1, "8-24 single fill");
+  assert.equal(fills24[0].style.top, "0%", "8-24 fill starts at midnight");
+  assert.equal(fills24[0].style.height, "100%", "8-24 fill covers the day");
+  assert.ok(
+    bandCell(el, 2026, 7, 24).querySelector(".bdate").classList.contains("cut"),
+    "8-24 full-day tail knocks the date out",
+  );
+  const fills26 = bandCell(el, 2026, 7, 26).querySelectorAll(".bandfill");
+  assert.equal(fills26.length, 1, "8-26 single fill");
+  assert.equal(fills26[0].style.top, "0%", "8-26 fill starts at midnight");
+  assert.equal(fills26[0].style.height, "83.33%", "8-26 fill spans 20h of 24h");
   el.remove();
 }
 
