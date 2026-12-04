@@ -27,8 +27,10 @@
  * needs a SECOND click to undo (R1-fix TC, 2026-12-04): undo_day
  * deletes/splits every segment covering that day — including non-
  * business outings — so the destructive action is damped behind an
- * arm-then-confirm step (hint toast on the first click, armed state
- * cleared by the next successful refresh). Mobile gets the same gate
+ * arm-then-confirm step (hint toast on the first click; the armed
+ * state dies with the hint toast — cleared paired at every toast
+ * write: mutation success/failure, refresh success/failure, R2 [1]).
+ * Mobile gets the same gate
  * (no reliance on the hover title).
  *
  * R1 lesson: this._payload is the single data source; every response
@@ -370,6 +372,7 @@ class TripCountPage extends HTMLElement {
         );
       } else if (this._payload) {
         this._toast = { text: "刷新失败：" + (err && err.message ? err.message : err), ok: false };
+        this._armedUndo = null; // the hint died with the failed poll — disarm with it (R2 [1])
         this._render();
       }
     }
@@ -402,6 +405,7 @@ class TripCountPage extends HTMLElement {
       this._pollSeq += 1; // invalidate polls issued while the POST ran
       this._payload = payload; // response carries the refreshed payload
       this._toast = null;
+      this._armedUndo = null; // paired: the hint dies with it (R2 [1])
       this._render();
     } catch (err) {
       // Reachable via a fetchWithAuth rejection while a newer mutation
@@ -412,6 +416,7 @@ class TripCountPage extends HTMLElement {
       // afterwards and clear this error toast before anyone reads it.
       this._pollSeq += 1;
       this._toast = { text: (err && err.message) || String(err), ok: false };
+      this._armedUndo = null; // paired with the error toast (R2 [1])
       this._render();
     }
   }
@@ -429,10 +434,12 @@ class TripCountPage extends HTMLElement {
     if (away > 0) {
       const iso = isoOf(day);
       if (this._armedUndo !== iso) {
-        // First click arms only. Lifecycle: set/consume here, cleared on
-        // the next successful refresh — the hint toast and the armed
-        // state live and die together (no timer; the window is one poll
-        // period at most).
+        // First click arms only. Lifecycle: set/consume here, cleared
+        // paired with the hint toast at EVERY toast write — mutation
+        // success/failure, refresh success/failure (R2 [1]). No timer:
+        // on the success paths the window is one poll period at most;
+        // on a failing poll the window is closed by the next successful
+        // refresh.
         this._armedUndo = iso;
         this._toast = { text: "再点一次确认撤销该天的离家记录", ok: true };
         this._render();
@@ -596,7 +603,7 @@ class TripCountPage extends HTMLElement {
           cell.classList.add("past");
           cell.title =
             fmtDate(day) +
-            (away ? ` · 离家 ${away} 小时（点击撤销）` : " · 补录为离家天");
+            (away ? ` · 离家 ${away} 小时（再点一次确认撤销）` : " · 补录为离家天");
           cell.addEventListener("click", () => this._toggleDay(day));
         }
         block.append(cell);
