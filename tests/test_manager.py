@@ -14,6 +14,20 @@ import pytest
 pytest.importorskip("homeassistant")
 
 import homeassistant.util.dt as dt_util  # noqa: E402
+from zoneinfo import ZoneInfo  # noqa: E402
+
+
+def _marker_defaults(schema) -> dict:
+    """Read marker defaults in a voluptuous-0.14/0.16 compatible way.
+
+    voluptuous 0.16 stores ``default`` via ``default_factory``: even a
+    plain value is wrapped as ``lambda: value``, so reading ``key.default``
+    raw yields a callable. Calling callables normalizes both versions.
+    """
+    return {
+        key.schema: (key.default() if callable(key.default) else key.default)
+        for key in schema.schema
+    }
 from custom_components.trip_count import (  # noqa: E402
     DOMAIN,
     SERVICE_DEPART,
@@ -64,6 +78,12 @@ def make_hass(tmp_path):
     """Build a bare HomeAssistant rooted at tmp_path inside a running loop."""
     (tmp_path / STORAGE_DIR).mkdir(exist_ok=True)
     hass = HomeAssistant(str(tmp_path))
+
+    # Pin the decision-point timezone: judge-hour semantics are defined
+    # against "local wall clock", and the +08:00 fixtures only judge
+    # identically when now() is +08:00. CI runners are UTC and would
+    # otherwise judge the same fixture differently from the VM gate.
+    dt_util.set_default_time_zone(ZoneInfo("Asia/Shanghai"))
 
     # A bare HomeAssistant has no http component (hass.http is None);
     # async_setup_entry registers the web layer, so record what it asks
@@ -789,7 +809,7 @@ def test_options_flow_mirror_judge_hour(tmp_path):
 
         # GET mirror: the shown default is the stored option, not 4.
         shown = await flow.async_step_init(None)
-        defaults = {key.schema: key.default for key in shown["data_schema"].schema}
+        defaults = _marker_defaults(shown["data_schema"])
         assert defaults[CONF_TRIP_JUDGE_HOUR] == 9
         assert defaults[CONF_CLEANABLE_RESET] is True
 
@@ -888,6 +908,9 @@ def test_static_registration_survives_partial_failure(tmp_path):
         assert [c.url_path for c in stub.static_configs] == ["/trip_count"]
 
         # Retry (entry reload) registers exactly the missing prefix.
+        # The stub records cumulatively; clear it so this phase asserts
+        # only what the retry itself registered.
+        stub.static_configs.clear()
         fail_path["url"] = None
         await web_mod.async_setup_web(hass)
         assert [c.url_path for c in stub.static_configs] == ["/trip_count/www"]
@@ -962,7 +985,7 @@ def test_options_flow_survives_bad_options(tmp_path, caplog):
         flow.handler = entry.entry_id
         with caplog.at_level(logging.WARNING):
             shown = await flow.async_step_init(None)
-        defaults = {key.schema: key.default for key in shown["data_schema"].schema}
+        defaults = _marker_defaults(shown["data_schema"])
         assert defaults[CONF_TRIP_JUDGE_HOUR] == 4
         assert defaults[CONF_CLEANABLE_RESET] is True
         assert "invalid trip_judge_hour" in caplog.text
