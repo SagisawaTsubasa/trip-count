@@ -13,8 +13,9 @@ import pytest
 
 pytest.importorskip("homeassistant")
 
-import homeassistant.util.dt as dt_util  # noqa: E402
 from zoneinfo import ZoneInfo  # noqa: E402
+
+import homeassistant.util.dt as dt_util  # noqa: E402
 
 
 def _marker_defaults(schema) -> dict:
@@ -28,6 +29,8 @@ def _marker_defaults(schema) -> dict:
         key.schema: (key.default() if callable(key.default) else key.default)
         for key in schema.schema
     }
+
+
 from custom_components.trip_count import (  # noqa: E402
     DOMAIN,
     SERVICE_DEPART,
