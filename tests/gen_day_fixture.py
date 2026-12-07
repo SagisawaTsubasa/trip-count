@@ -133,8 +133,7 @@ def main() -> int:
         newline="\n",
     )
     print(
-        f"wrote {out} ({len(hours)} hour days, "
-        f"{fixture['trip_count']} business trips)"
+        f"wrote {out} ({len(hours)} hour days, {fixture['trip_count']} business trips)"
     )
     return 0
 
